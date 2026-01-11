@@ -19,16 +19,26 @@ accounts:
         handler: "zdz"                    # 使用终点站签到处理器
         bot_username: "EmbyPublicBot"     # 签到机器人用户名
         enabled: true
-        # 终点站需要 AI 识别验证码
+        # 终点站需要 AI 识别验证码，支持兼容 OpenAI 格式的 API
         ai:
-          api_key: "sk-xxx"               # OpenAI API Key
-          api_base: "https://api.openai.com/v1"  # API 地址（可自定义代理）
-          model: "gpt-4o-mini"            # 使用的模型
+          api_key: "your-api-key"         # API Key
+          # OpenAI 配置:
+          # api_base: "https://api.openai.com/v1"
+          # model: "gpt-4o-mini"
+          # Gemini 配置:
+          api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
+          model: "gemini-2.0-flash"
 
-      # 其他 Emby 服示例（注释掉了）
+      # 其他 Emby 服示例
+      # Shrek Emby 配置示例（直接签到，无验证码）
+      - name: "Shrek Emby"
+        handler: "shrek"
+        bot_username: "shrekpublic_bot"
+        enabled: true
+
       # - name: "Lily Emby"
       #   handler: "lily"
-      #   bot_username: "LilyEmbyBot"
+      #   bot_username: "lilyembybot"
       #   enabled: true
 
   # 可添加更多账号
