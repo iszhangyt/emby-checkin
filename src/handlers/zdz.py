@@ -236,6 +236,8 @@ class ZdzHandler(BaseSigninHandler):
             if match:
                 total = int(match.group(1))
         
+        self.logger.info(f"签到成功! 获得: {earned} 积分, 总计: {total} 积分")
+        
         return self.success(
             message=text,
             points_earned=earned,

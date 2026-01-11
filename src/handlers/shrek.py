@@ -207,6 +207,8 @@ class ShrekHandler(BaseSigninHandler):
         if match:
             total = int(match.group(1))
         
+        self.logger.info(f"签到成功! 获得: {earned} 花币, 总计: {total} 花币")
+        
         return self.success(
             message=text,
             points_earned=earned,
