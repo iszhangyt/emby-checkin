@@ -146,4 +146,6 @@ class ExampleHandler(BaseSigninHandler):
 - **2026-01-11**: 实现 Shrek Emby 签到处理器（直接签到型）
 - **2026-01-11**: 实现探花 Emby 签到处理器（GIF 验证码 + AI 识别）
 - **2026-01-11**: 优化探花处理器：消息更新轮询、验证码重试机制、已签到检测
+- **2026-01-11**: 消息推送改用 Bot Token，账号配置支持 enabled 字段
+
 

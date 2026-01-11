@@ -1,13 +1,14 @@
 """
 签到结果推送模块
 
-汇总签到结果并发送通知。
+使用 Telegram Bot 发送签到结果通知。
 """
 import logging
 from typing import TYPE_CHECKING
 
+import httpx
+
 if TYPE_CHECKING:
-    from .telegram_client import TelegramClientWrapper
     from .config import NotificationConfig
     from .result import SigninReport
 
@@ -15,27 +16,26 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class Notifier:
+class BotNotifier:
     """
-    签到结果推送器
+    使用 Telegram Bot 发送签到结果
     
-    将签到结果汇总并发送到指定目标。
+    通过 Bot Token 直接调用 Telegram Bot API 发送消息，
+    不依赖用户账号的登录状态。
     """
     
-    def __init__(
-        self,
-        config: "NotificationConfig",
-        client: "TelegramClientWrapper",
-    ):
+    TELEGRAM_API_BASE = "https://api.telegram.org"
+    
+    def __init__(self, config: "NotificationConfig"):
         """
         初始化推送器
         
         Args:
-            config: 通知配置
-            client: 用于发送通知的 Telegram 客户端
+            config: 通知配置（需要包含 bot_token 和 target）
         """
         self.config = config
-        self.client = client
+        self.bot_token = config.bot_token
+        self.target = config.target
     
     async def send_report(self, report: "SigninReport") -> bool:
         """
@@ -51,19 +51,44 @@ class Notifier:
             logger.info("通知推送已禁用")
             return True
         
-        if self.config.method != "telegram":
-            logger.warning(f"不支持的推送方式: {self.config.method}")
+        if not self.bot_token:
+            logger.warning("未配置 Bot Token，无法发送推送")
+            return False
+        
+        if not self.target:
+            logger.warning("未配置推送目标，无法发送推送")
             return False
         
         try:
             message = report.to_message()
-            target = self.config.target
             
-            logger.info(f"正在发送签到报告到: {target}")
-            await self.client.send_message(target, message)
-            logger.info("签到报告发送成功")
-            return True
+            logger.info(f"正在发送签到报告到: {self.target}")
+            
+            url = f"{self.TELEGRAM_API_BASE}/bot{self.bot_token}/sendMessage"
+            
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.post(url, json={
+                    "chat_id": self.target,
+                    "text": message,
+                    "parse_mode": "Markdown",
+                })
+                
+                if response.status_code == 200:
+                    result = response.json()
+                    if result.get("ok"):
+                        logger.info("签到报告发送成功")
+                        return True
+                    else:
+                        logger.error(f"发送失败: {result.get('description', '未知错误')}")
+                        return False
+                else:
+                    logger.error(f"发送失败: HTTP {response.status_code}")
+                    return False
             
         except Exception as e:
             logger.error(f"发送签到报告失败: {e}")
             return False
+
+
+# 保持向后兼容的别名
+Notifier = BotNotifier

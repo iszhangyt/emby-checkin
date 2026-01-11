@@ -90,6 +90,7 @@ class ShrekHandler(BaseSigninHandler):
                     panel_msg.id,
                     signin_button.callback_data,
                     timeout=self.timeout,
+                    wait_response=True,  # 需要等待回调响应以获取已签到弹窗
                 )
                 
                 # 检查回调响应（弹窗消息）

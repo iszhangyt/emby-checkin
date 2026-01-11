@@ -15,7 +15,7 @@ from src.config import load_config, AppConfig, AccountConfig, EmbyServerConfig
 from src.telegram_client import TelegramClientWrapper
 from src.registry import load_handlers, get_handler
 from src.result import SigninReport, SigninStatus, SigninResult
-from src.notifier import Notifier
+from src.notifier import BotNotifier
 
 
 # 配置日志
@@ -180,28 +180,20 @@ async def main() -> None:
     try:
         # 处理每个账号
         for account in config.accounts:
+            if not account.enabled:
+                logger.info(f"跳过已禁用的账号: {account.name}")
+                continue
+            
             client = await process_account(config, account, report)
             clients[account.name] = client
         
         # 完成报告
         report.finalize()
         
-        # 推送结果
+        # 推送结果（使用 Bot Token）
         if config.notification.enabled and report.results:
-            notifier_account = config.notification.use_account
-            
-            if notifier_account in clients:
-                notifier_client = clients[notifier_account]
-            elif clients:
-                # 使用第一个可用的客户端
-                notifier_client = next(iter(clients.values()))
-            else:
-                logger.warning("没有可用的客户端发送推送")
-                notifier_client = None
-            
-            if notifier_client:
-                notifier = Notifier(config.notification, notifier_client)
-                await notifier.send_report(report)
+            notifier = BotNotifier(config.notification)
+            await notifier.send_report(report)
         
         # 打印报告
         logger.info("")

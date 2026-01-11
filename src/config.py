@@ -6,7 +6,6 @@
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 import yaml
 
@@ -30,6 +29,7 @@ class AccountConfig:
     name: str                              # 账号名称（用于日志）
     phone: str                             # 手机号
     session_name: str                      # 会话文件名
+    enabled: bool = True                   # 是否启用该账号
     emby_servers: list[EmbyServerConfig] = field(default_factory=list)
 
 
@@ -45,8 +45,8 @@ class NotificationConfig:
     """通知推送配置"""
     enabled: bool = True
     method: str = "telegram"
-    target: str = "me"           # 推送目标
-    use_account: str = ""        # 使用哪个账号发送
+    bot_token: str = ""          # Bot Token（使用机器人发送推送）
+    target: str = ""             # 推送目标（用户 ID 或群组 ID）
 
 
 @dataclass
@@ -124,6 +124,7 @@ def load_config(config_path: str | Path = "config.yaml") -> AppConfig:
             name=acc_raw.get("name", "Unknown"),
             phone=acc_raw.get("phone", ""),
             session_name=acc_raw.get("session_name", "session"),
+            enabled=acc_raw.get("enabled", True),
             emby_servers=emby_servers,
         ))
     
@@ -136,8 +137,8 @@ def load_config(config_path: str | Path = "config.yaml") -> AppConfig:
     notification = NotificationConfig(
         enabled=notif_raw.get("enabled", True),
         method=notif_raw.get("method", "telegram"),
-        target=tg_notif.get("target", "me"),
-        use_account=tg_notif.get("use_account", ""),
+        bot_token=tg_notif.get("bot_token", ""),
+        target=str(tg_notif.get("target", "")),
     )
     
     # 解析其他设置
