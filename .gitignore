@@ -1,0 +1,8 @@
+# 要忽略的文件  
+.venv
+__pycache__
+logs/
+*.log
+/PROJECT_NOTES.md
+/task.md
+/img

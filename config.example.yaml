@@ -1,0 +1,61 @@
+# Emby 自动签到配置示例
+# 请复制此文件为 config.yaml 并填写你的配置
+
+# Telegram API 凭证
+# 在 https://my.telegram.org 创建应用获取
+telegram:
+  api_id: YOUR_API_ID        # 替换为你的 API ID (整数)
+  api_hash: "YOUR_API_HASH"  # 替换为你的 API Hash
+
+# Telegram 账号列表
+# 每个账号可以对应多个 Emby 服
+accounts:
+  - name: "主账号"                        # 账号名称（用于日志显示）
+    phone: "+8613800138000"              # 手机号（首次登录需要）
+    session_name: "account1"              # 会话文件名（用于保存登录状态）
+    emby_servers:
+      # 终点站 Emby 配置示例
+      - name: "终点站 Emby"
+        handler: "zdz"                    # 使用终点站签到处理器
+        bot_username: "EmbyPublicBot"     # 签到机器人用户名
+        enabled: true
+        # 终点站需要 AI 识别验证码
+        ai:
+          api_key: "sk-xxx"               # OpenAI API Key
+          api_base: "https://api.openai.com/v1"  # API 地址（可自定义代理）
+          model: "gpt-4o-mini"            # 使用的模型
+
+      # 其他 Emby 服示例（注释掉了）
+      # - name: "Lily Emby"
+      #   handler: "lily"
+      #   bot_username: "LilyEmbyBot"
+      #   enabled: true
+
+  # 可添加更多账号
+  # - name: "备用账号"
+  #   phone: "+8613900139000"
+  #   session_name: "account2"
+  #   emby_servers:
+  #     - name: "其他 Emby"
+  #       handler: "other"
+  #       bot_username: "OtherBot"
+  #       enabled: true
+
+# 签到结果推送配置
+notification:
+  enabled: true                          # 是否启用推送
+  method: "telegram"                     # 推送方式: telegram
+  telegram:
+    # 推送目标: 可以是用户名、用户ID、群组ID 或 "me"(自己的 Saved Messages)
+    target: "me"
+    # 使用哪个账号发送推送（账号名称，需与上面 accounts 中的 name 匹配）
+    use_account: "主账号"
+
+# 其他设置
+settings:
+  # 签到超时时间（秒）
+  signin_timeout: 30
+  # 每个签到之间的间隔时间（秒），避免请求过于频繁
+  signin_interval: 3
+  # 日志级别: DEBUG, INFO, WARNING, ERROR
+  log_level: "INFO"
