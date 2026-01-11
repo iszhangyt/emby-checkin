@@ -141,6 +141,25 @@ class ExampleHandler(BaseSigninHandler):
 - 已签到: "您今天已经签到过了"（回调弹窗）
 - 无权签到: "您无权签到"（回调弹窗）
 
+### Nebula Emby (`nebula`)
+
+| 项 | 值 |
+|---|---|
+| 处理器名 | `nebula` |
+| 机器人 | `@Nebula_Account_bot` |
+| 命令 | 无（直接调用 API） |
+| 验证方式 | Mini Apps + HTTP API |
+| 所需配置 | 无 |
+
+**签到流程：**
+1. 通过 RequestWebView 获取 Web App 认证信息
+2. 调用 /api/v1/tg/info 检查签到状态
+3. 调用 /api/v1/tg/checkin 执行签到
+
+**API 响应：**
+- 成功: `{"code":200,"message":"Success","data":{"coin":5}}`
+- 已签到: `{"code":500,"message":"Failed to check in","data":null}`
+
 ## AI 图像识别
 
 模块 `image_recognizer.py` 支持所有兼容 OpenAI 格式的模型：
@@ -154,10 +173,11 @@ class ExampleHandler(BaseSigninHandler):
 
 根据 task.md 描述，目前已知的签到类型：
 
-1. **直接签到型** - 点击签到按钮后直接成功 ✅ (Shrek)
+1. **直接签到型** - 点击签到按钮后直接成功 ✅ (Shrek, Lily)
 2. **发送验证码型** - 点击后需发送正确验证码文本
 3. **按钮验证码型** - 点击后消息更新，出现验证码按钮选项 ✅ (终点站, 探花)
 4. **图片验证码型** - 需要 AI 识别图片内容 ✅ (终点站, 探花)
+5. **Mini Apps 型** - 通过 Web App API 签到 ✅ (Nebula)
 
 ## 更新日志
 
@@ -168,4 +188,6 @@ class ExampleHandler(BaseSigninHandler):
 - **2026-01-11**: 优化探花处理器：消息更新轮询、验证码重试机制、已签到检测
 - **2026-01-11**: 消息推送改用 Bot Token，账号配置支持 enabled 字段
 - **2026-01-11**: 实现 Lily Emby 签到处理器（直接签到型）
+- **2026-01-12**: 实现 Nebula Emby 签到处理器（Mini Apps + HTTP API）
+
 
