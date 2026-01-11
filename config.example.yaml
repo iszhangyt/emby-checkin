@@ -46,10 +46,11 @@ accounts:
           api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
           model: "gemini-2.0-flash"
 
-      # - name: "Lily Emby"
-      #   handler: "lily"
-      #   bot_username: "lilyembybot"
-      #   enabled: true
+      # Lily Emby 配置示例（直接签到，无验证码）
+      - name: "Lily Emby"
+        handler: "lily"
+        bot_username: "lilyembybot"
+        enabled: true
 
   # 可添加更多账号
   # - name: "备用账号"
