@@ -111,6 +111,7 @@ class TelegramClientWrapper:
         message_id: int,
         callback_data: str | bytes,
         timeout: int = 30,
+        wait_response: bool = False,
     ) -> Optional[str]:
         """
         点击 inline button
@@ -120,23 +121,54 @@ class TelegramClientWrapper:
             message_id: 包含按钮的消息 ID
             callback_data: 按钮的 callback_data
             timeout: 超时时间（秒）
+            wait_response: 是否等待机器人回调响应
             
         Returns:
-            机器人的响应文本（如果有）
+            机器人的响应文本（如果有且等待响应）
         """
         try:
             if isinstance(callback_data, str):
                 callback_data = callback_data.encode()
             
-            result = await self.client.request_callback_answer(
-                chat_id=chat,
-                message_id=message_id,
-                callback_data=callback_data,
-                timeout=timeout,
-            )
+            # 获取 peer
+            peer = await self.client.resolve_peer(chat)
             
-            logger.debug(f"点击按钮: {callback_data}, 响应: {result}")
-            return result.message if result else None
+            if wait_response:
+                # 使用 request_callback_answer 等待响应
+                result = await self.client.request_callback_answer(
+                    chat_id=chat,
+                    message_id=message_id,
+                    callback_data=callback_data,
+                    timeout=timeout,
+                )
+                logger.debug(f"点击按钮: {callback_data}, 响应: {result}")
+                return result.message if result else None
+            else:
+                # 直接发送回调请求，不等待响应
+                from pyrogram.raw.functions.messages import GetBotCallbackAnswer
+                from pyrogram.raw.types import InputPeerUser, InputPeerChat
+                
+                try:
+                    # 发送请求但设置很短的超时
+                    await asyncio.wait_for(
+                        self.client.invoke(
+                            GetBotCallbackAnswer(
+                                peer=peer,
+                                msg_id=message_id,
+                                data=callback_data,
+                            )
+                        ),
+                        timeout=1.0  # 只等待1秒
+                    )
+                except asyncio.TimeoutError:
+                    # 超时是正常的，机器人可能不回应
+                    pass
+                except BadRequest:
+                    # BOT_RESPONSE_TIMEOUT 等错误也是正常的
+                    pass
+                
+                logger.debug(f"点击按钮: {callback_data}")
+                return None
             
         except BadRequest as e:
             logger.error(f"点击按钮失败: {e}")

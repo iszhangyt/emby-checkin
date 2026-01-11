@@ -36,6 +36,16 @@ accounts:
         bot_username: "shrekpublic_bot"
         enabled: true
 
+      # 探花 Emby 配置示例（GIF 验证码 + AI 识别）
+      - name: "探花 Emby"
+        handler: "tanhua"
+        bot_username: "TanhuaTvBot"
+        enabled: true
+        ai:
+          api_key: "your-api-key"
+          api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
+          model: "gemini-2.0-flash"
+
       # - name: "Lily Emby"
       #   handler: "lily"
       #   bot_username: "lilyembybot"
