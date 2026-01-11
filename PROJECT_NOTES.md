@@ -160,6 +160,27 @@ class ExampleHandler(BaseSigninHandler):
 - 成功: `{"code":200,"message":"Success","data":{"coin":5}}`
 - 已签到: `{"code":500,"message":"Failed to check in","data":null}`
 
+### Peach Emby (`peach`)
+
+| 项 | 值 |
+|---|---|
+| 处理器名 | `peach` |
+| 机器人 | `@peach_emby_bot` |
+| 命令 | `/start` |
+| 验证方式 | 静态图片验证码 + 发送文本 |
+| 所需配置 | AI 配置 |
+
+**签到流程：**
+1. 发送 /start 调出面板
+2. 点击"签到"按钮
+3. 收到验证码图片，AI 识别
+4. 直接发送验证码文本（不区分大小写）
+5. 验证成功则签到完成
+
+**特点：**
+- 验证码错误后可重新签到（最多 3 次）
+- 重复签到时消息被修改为"您今天已经签到过了"
+
 ## AI 图像识别
 
 模块 `image_recognizer.py` 支持所有兼容 OpenAI 格式的模型：
@@ -189,5 +210,5 @@ class ExampleHandler(BaseSigninHandler):
 - **2026-01-11**: 消息推送改用 Bot Token，账号配置支持 enabled 字段
 - **2026-01-11**: 实现 Lily Emby 签到处理器（直接签到型）
 - **2026-01-12**: 实现 Nebula Emby 签到处理器（Mini Apps + HTTP API）
-
+- **2026-01-12**: 实现 Peach Emby 签到处理器（图片验证码 + 发送文本）
 

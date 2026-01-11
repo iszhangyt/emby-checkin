@@ -58,6 +58,17 @@ accounts:
         bot_username: "Nebula_Account_bot"
         enabled: true
 
+      # Peach Emby 配置示例（图片验证码 + 发送文本）
+      - name: "Peach Emby"
+        handler: "peach"
+        bot_username: "peach_emby_bot"
+        enabled: true
+        # Peach 需要 AI 识别验证码
+        ai:
+          api_key: "your-api-key-here"
+          api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
+          model: "gemini-2.0-flash"
+
   # 可添加更多账号
   # - name: "备用账号"
   #   phone: "+8613900139000"
