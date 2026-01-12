@@ -558,8 +558,33 @@ class TanhuaHandler(BaseSigninHandler):
                 
                 self.logger.info(f"动画共有 {len(frames)} 帧")
                 
-                # 将 numpy 数组转换为 PIL Image 并合成
-                base_size = (frames[0].shape[1], frames[0].shape[0])  # (width, height)
+                # === 新增：帧一致性掩码（稳定出现的像素才允许进入合成）===
+                # 思路：干扰圈每帧位置变化大，某个像素“变暗/非白”的次数很少
+                #      文字笔画在多个帧里会反复出现在相同位置，因此计数更高
+                h, w = frames[0].shape[0], frames[0].shape[1]
+                count = np.zeros((h, w), dtype=np.uint16)
+
+                for frame_array in frames:
+                    # 转灰度用来判断“非白”
+                    if frame_array.ndim == 2:
+                        gray = frame_array.astype(np.float32)
+                    else:
+                        rgb = frame_array[..., :3].astype(np.float32)
+                        gray = rgb.mean(axis=2)
+
+                    # 认为“不是纯白背景”的像素（阈值别太严，245 对浅字也友好一些）
+                    non_white = gray < 245
+                    count += non_white.astype(np.uint16)
+
+                # 至少在这些帧里出现过才算“稳定”
+                # len//4 通常效果不错；如果你发现字缺失，把分母调大一点（比如 //5）
+                min_frames = max(3, len(frames) // 4)
+                stable_mask = count >= min_frames
+
+                self.logger.info(f"稳定像素阈值: >= {min_frames} 帧（稳定像素占比约 {stable_mask.mean():.3f}）")
+
+                # === 原逻辑：合成 ===
+                base_size = (w, h)  # (width, height)
                 composite = Image.new('RGB', base_size, (255, 255, 255))
                 
                 for i, frame_array in enumerate(frames):
@@ -578,8 +603,8 @@ class TanhuaHandler(BaseSigninHandler):
                     if frame_img.size != base_size:
                         frame_img = frame_img.resize(base_size)
                     
-                    # 暗化混合
-                    composite = self._blend_darker_rgb(composite, frame_img)
+                    # ✅ 替换为“带掩码”的暗化混合：只有 stable_mask 为 True 的像素才会参与更新
+                    composite = self._blend_darker_rgb_masked(composite, frame_img, stable_mask)
                 
                 # 转换为 PNG 格式输出
                 output = io.BytesIO()
@@ -603,25 +628,27 @@ class TanhuaHandler(BaseSigninHandler):
             self.logger.error(f"动画处理失败: {e}")
             return None
     
-    def _blend_darker_rgb(self, img1: 'Image.Image', img2: 'Image.Image') -> 'Image.Image':
+    # === 新增：带“稳定掩码”的 darker 合成（最关键改动）===
+    def _blend_darker_rgb_masked(self, img1: 'Image.Image', img2: 'Image.Image', mask2d) -> 'Image.Image':
         """
-        混合两张 RGB 图片，每个像素取较暗的值
+        混合两张 RGB 图片：只在 mask2d=True 的位置参与“取较暗”更新
         """
         from PIL import Image
         import numpy as np
-        
+
         arr1 = np.array(img1)
         arr2 = np.array(img2)
-        
-        # 计算亮度
+
         brightness1 = arr1.mean(axis=2)
         brightness2 = arr2.mean(axis=2)
-        
-        # 创建掩码：True 表示使用 img1 的像素
-        mask = brightness1 < brightness2
-        
-        # 混合
-        result = np.where(mask[:, :, np.newaxis], arr1, arr2)
-        
-        return Image.fromarray(result.astype(np.uint8))
+
+        # img2 更暗的像素位置
+        darker = brightness2 < brightness1
+
+        # 只允许稳定像素参与更新
+        use_arr2 = darker & mask2d
+
+        out = arr1.copy()
+        out[use_arr2] = arr2[use_arr2]
+        return Image.fromarray(out.astype(np.uint8))
 

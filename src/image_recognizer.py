@@ -86,8 +86,7 @@ class ImageRecognizer:
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": f"data:image/jpeg;base64,{image_base64}",
-                            "detail": "low",  # 降低 token 消耗
+                            "url": f"data:image/png;base64,{image_base64}",
                         },
                     },
                 ],
@@ -102,8 +101,6 @@ class ImageRecognizer:
         payload = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": 50,  # 只需要短回复
-            "temperature": 0,  # 确定性输出
         }
         
         logger.debug(f"发送图像识别请求: model={self.model}")
