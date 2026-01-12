@@ -321,3 +321,21 @@ class TelegramClientWrapper:
     def get_raw_client(self) -> Client:
         """获取原始 Pyrogram Client（用于高级操作）"""
         return self.client
+    
+    async def mark_as_read(self, chat: str | int) -> bool:
+        """
+        将聊天中的消息标记为已读
+        
+        Args:
+            chat: 目标聊天（用户名或 ID）
+            
+        Returns:
+            是否成功标记为已读
+        """
+        try:
+            await self.client.read_chat_history(chat)
+            logger.debug(f"已将 {chat} 的消息标记为已读")
+            return True
+        except Exception as e:
+            logger.warning(f"标记已读失败: {e}")
+            return False

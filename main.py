@@ -76,7 +76,7 @@ async def signin_emby(
     logger.info(f"开始签到: {server_config.name} (@{server_config.bot_username})")
     
     try:
-        result = await handler.signin()
+        result = await handler.run_signin()
         
         if result.is_success:
             logger.info(f"签到成功: {server_config.name}")

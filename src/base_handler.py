@@ -76,6 +76,26 @@ class BaseSigninHandler(ABC):
         """
         pass
     
+    async def run_signin(self) -> SigninResult:
+        """
+        执行签到流程（包装方法）
+        
+        执行签到并在完成后将机器人消息标记为已读。
+        
+        Returns:
+            SigninResult: 签到结果
+        """
+        # 执行签到
+        result = await self.signin()
+        
+        # 签到完成后，将机器人消息标记为已读
+        try:
+            await self.client.mark_as_read(self.bot_username)
+        except Exception as e:
+            self.logger.debug(f"标记已读时出错（不影响签到结果）: {e}")
+        
+        return result
+    
     # ========== 工具方法 ==========
     
     async def send_command(self, command: str) -> Message:
