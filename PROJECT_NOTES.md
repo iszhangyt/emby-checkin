@@ -26,9 +26,17 @@ emby-signin/
 │   ├── notifier.py         # 签到结果推送
 │   ├── image_recognizer.py # AI 图像识别模块
 │   └── handlers/           # 各 Emby 服签到实现
-│       └── zdz.py          # 终点站 Emby
+│       ├── zdz.py          # 终点站 Emby
+│       ├── shrek.py        # Shrek Emby
+│       ├── tanhua.py       # 探花 Emby
+│       ├── lily.py         # Lily Emby
+│       ├── nebula.py       # Nebula Emby
+│       └── peach.py        # Peach Emby
 ├── doc/                    # 签到流程文档
-│   └── zdz.md              # 终点站签到流程
+│   ├── zdz.md              # 终点站签到流程
+│   ├── tanhua.md           # 探花签到流程
+│   ├── Nebula.md           # Nebula 签到流程
+│   └── peach.md            # Peach 签到流程
 ├── main.py                 # 主入口
 ├── config.example.yaml     # 配置文件示例
 └── requirements.txt
@@ -195,9 +203,9 @@ class ExampleHandler(BaseSigninHandler):
 根据 task.md 描述，目前已知的签到类型：
 
 1. **直接签到型** - 点击签到按钮后直接成功 ✅ (Shrek, Lily)
-2. **发送验证码型** - 点击后需发送正确验证码文本
+2. **发送验证码型** - 点击后需发送正确验证码文本 ✅ (Peach)
 3. **按钮验证码型** - 点击后消息更新，出现验证码按钮选项 ✅ (终点站, 探花)
-4. **图片验证码型** - 需要 AI 识别图片内容 ✅ (终点站, 探花)
+4. **图片验证码型** - 需要 AI 识别图片内容 ✅ (终点站, 探花, Peach)
 5. **Mini Apps 型** - 通过 Web App API 签到 ✅ (Nebula)
 
 ## 更新日志
