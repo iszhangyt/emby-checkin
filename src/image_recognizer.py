@@ -103,7 +103,10 @@ class ImageRecognizer:
             "messages": messages,
         }
         
-        logger.debug(f"发送图像识别请求: model={self.model}")
+        # 打印请求信息（不包含敏感的 API Key 和完整 base64 图片）
+        logger.debug(f"AI 请求: url={url}, model={self.model}, timeout={self.timeout}s")
+        logger.debug(f"AI 请求 prompt: {full_prompt[:500]}..." if len(full_prompt) > 500 else f"AI 请求 prompt: {full_prompt}")
+        logger.debug(f"AI 请求图片大小: {len(image_data)} bytes")
         
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(url, json=payload, headers=headers)
