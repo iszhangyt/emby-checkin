@@ -58,6 +58,13 @@ class TanhuaHandler(BaseSigninHandler):
         r"签到失败",
     ]
     
+    # 服务器异常模式
+    SERVER_ERROR_PATTERNS = [
+        r"服务器异常",
+        r"emby 服务器异常",
+        r"群内看看消息",
+    ]
+    
     async def signin(self) -> SigninResult:
         """执行签到流程"""
         
@@ -88,6 +95,11 @@ class TanhuaHandler(BaseSigninHandler):
             panel_msg = await self._get_latest_bot_message()
             if not panel_msg:
                 return self.error("未找到面板消息")
+            
+            # 检查服务器是否异常
+            panel_text = panel_msg.text or panel_msg.caption or ""
+            if self._check_server_error(panel_text):
+                return self.error("服务器异常，无法签到")
             
             # 2. 点击"个人信息"按钮
             personal_btn = self.find_button_by_text(
@@ -249,6 +261,15 @@ class TanhuaHandler(BaseSigninHandler):
                 button_texts = [btn.text for btn in captcha_buttons]
                 self.logger.info(f"验证码按钮选项: {button_texts}")
                 
+                # 验证码选项应该至少有 2 个（通常是 4 个）
+                # 如果只有 1 个"签到"按钮，说明没有正确获取到验证码界面
+                if len(captcha_buttons) < 2:
+                    self.logger.warning(f"验证码选项数量异常: {len(captcha_buttons)}，可能未正确获取验证码界面")
+                    # 检查是否是签到按钮
+                    if any("签到" in btn.text for btn in captcha_buttons):
+                        last_error = "验证码界面未正确加载，只有签到按钮"
+                        continue
+                
                 # 5. 下载并识别验证码
                 self.logger.info("正在下载验证码图片...")
                 
@@ -336,13 +357,14 @@ class TanhuaHandler(BaseSigninHandler):
                         continue
                     elif self._check_already_signed(text):
                         return self.already_signed(message=text)
+                    elif self._check_server_error(text):
+                        return self.error("服务器异常，无法签到")
                     else:
-                        if "积分" in text:
-                            return self._parse_success(text)
-                        return self.create_result(
-                            SigninStatus.SUCCESS,
-                            message=text,
-                        )
+                        # 没有明确匹配任何模式，记录警告并继续
+                        # 注意：不能简单地看到"积分"就返回成功，因为个人信息页也有积分
+                        self.logger.warning(f"无法识别签到结果: {text[:100]}...")
+                        last_error = f"无法识别签到结果"
+                        continue
             
             # 所有重试都失败
             return self.failed(message=f"验证码识别失败，已重试 {MAX_CAPTCHA_RETRIES} 次", error=last_error)
@@ -487,6 +509,13 @@ class TanhuaHandler(BaseSigninHandler):
     def _check_failed(self, text: str) -> bool:
         """检查是否签到失败"""
         for pattern in self.FAILED_PATTERNS:
+            if re.search(pattern, text):
+                return True
+        return False
+    
+    def _check_server_error(self, text: str) -> bool:
+        """检查是否服务器异常"""
+        for pattern in self.SERVER_ERROR_PATTERNS:
             if re.search(pattern, text):
                 return True
         return False
