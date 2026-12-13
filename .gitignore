@@ -1,6 +1,9 @@
-# 要忽略的文件  
+# 要忽略的文件
 .venv
 __pycache__
+.pytest_cache
+.pytest_tmp
+*.egg-info
 logs
 *.log
 sessions

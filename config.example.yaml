@@ -1,102 +1,97 @@
-# Emby 自动签到配置示例
-# 请复制此文件为 config.yaml 并填写你的配置
+# 通用自动签到框架配置示例
+# 请复制此文件为 config.yaml 并填写你的实际配置
 
-# Telegram API 凭证
-# 在 https://my.telegram.org 创建应用获取
-telegram:
-  api_id: YOUR_API_ID        # 替换为你的 API ID (整数)
-  api_hash: "YOUR_API_HASH"  # 替换为你的 API Hash
-
-# Telegram 账号列表
-# 每个账号可以对应多个 Emby 服
-accounts:
-  - name: "主账号"                        # 账号名称（用于日志显示）
-    phone: "+8613800138000"              # 手机号（首次登录需要）
-    session_name: "account1"              # 会话文件名（用于保存登录状态）
-    enabled: true                         # 是否启用该账号
-    emby_servers:
-      # 终点站 Emby 配置示例
-      - name: "终点站 Emby"
-        handler: "zdz"                    # 使用终点站签到处理器
-        bot_username: "EmbyPublicBot"     # 签到机器人用户名
-        enabled: true
-        # 终点站需要 AI 识别验证码，支持兼容 OpenAI 格式的 API
-        ai:
-          api_key: "your-api-key"         # API Key
-          # OpenAI 配置:
-          # api_base: "https://api.openai.com/v1"
-          # model: "gpt-4o-mini"
-          # Gemini 配置:
-          api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
-          model: "gemini-2.0-flash"
-
-      # Shrek Emby 配置示例（直接签到，无验证码）
-      - name: "Shrek Emby"
-        handler: "shrek"
-        bot_username: "shrekpublic_bot"
-        enabled: true
-
-      # 探花 Emby 配置示例（GIF 验证码 + AI 识别）
-      - name: "探花 Emby"
-        handler: "tanhua"
-        bot_username: "TanhuaTvBot"
-        enabled: true
-        ai:
-          api_key: "your-api-key"
-          api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
-          model: "gemini-2.0-flash"
-
-      # Lily Emby 配置示例（直接签到，无验证码）
-      - name: "Lily Emby"
-        handler: "lily"
-        bot_username: "lilyembybot"
-        enabled: true
-
-      # Nebula Emby 配置示例（Mini Apps + HTTP API）
-      - name: "Nebula Emby"
-        handler: "nebula"
-        bot_username: "Nebula_Account_bot"
-        enabled: true
-
-      # Peach Emby 配置示例（图片验证码 + 发送文本）
-      - name: "Peach Emby"
-        handler: "peach"
-        bot_username: "peach_emby_bot"
-        enabled: true
-        # Peach 需要 AI 识别验证码
-        ai:
-          api_key: "your-api-key-here"
-          api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
-          model: "gemini-2.0-flash"
-
-  # 可添加更多账号
-  # - name: "备用账号"
-  #   phone: "+8613900139000"
-  #   session_name: "account2"
-  #   enabled: true
-  #   emby_servers:
-  #     - name: "其他 Emby"
-  #       handler: "other"
-  #       bot_username: "OtherBot"
-  #       enabled: true
-
-# 签到结果推送配置
-# 使用 Telegram Bot 发送通知（需要先创建 Bot）
-notification:
-  enabled: true                          # 是否启用推送
-  method: "telegram"                     # 推送方式: telegram
-  telegram:
-    # 从 @BotFather 创建 Bot 并获取 Token
-    bot_token: "123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
-    # 推送目标: 你的用户 ID（可以从 @userinfobot 获取）
-    target: "123456789"
-
-# 其他设置
+# 全局运行设置
 settings:
-  # 签到超时时间（秒）
-  signin_timeout: 30
-  # 每个签到之间的间隔时间（秒），避免请求过于频繁
-  signin_interval: 3
-  # 日志级别: DEBUG, INFO, WARNING, ERROR
-  log_level: "INFO"
+  timeout: 30            # 单次操作/网络请求默认超时时间（秒）
+  interval: 3            # 同一账号连续任务间的间隔时间（秒）
+  http_retries: 2        # HTTP / AI / 推送遇到临时故障或 5xx 时的重试次数
+  log_level: "INFO"      # 日志级别：DEBUG | INFO | WARNING | ERROR
+  log_file: ""           # 可选：日志落盘路径（留空则仅输出到控制台）
 
+# 全局默认 AI 视觉识别配置（支持 OpenAI / Gemini 等兼容 OpenAI 格式的接口）
+# 各个服务可在自身 options.ai 中局部覆盖部分或全部字段，无需重复配置
+ai:
+  api_key: "your-api-key"
+  # OpenAI 示例:
+  # api_base: "https://api.openai.com/v1"
+  # model: "gpt-4o-mini"
+  # Gemini 示例:
+  api_base: "https://generativelanguage.googleapis.com/v1beta/openai"
+  model: "gemini-2.0-flash"
+  timeout: 30
+
+# Telegram 生态签到配置（如仅使用纯 HTTP 外部服务，可省略整个 telegram 段）
+telegram:
+  # 在 https://my.telegram.org 创建应用获取
+  api_id: 12345678
+  api_hash: "YOUR_API_HASH"
+  session_dir: "./sessions"
+  accounts:
+    - name: "主账号"
+      phone: "+8613800138000"      # 首次登录生成 session 时需要
+      session_name: "account1"
+      enabled: true
+      services:
+        # 1. 直接按钮签到型（DirectButtonFlow）
+        - name: "Lily Emby"
+          handler: "lily"
+          bot_username: "lilyembybot"
+          enabled: true
+
+        # 2. 静态图验证码 + 按钮选择型（CaptchaButtonFlow）
+        - name: "终点站 Emby"
+          handler: "zdz"
+          bot_username: "EmbyPublicBot"
+          enabled: true
+          # 如需为该服务单独指定模型或独立 API Key，可取消下方注释覆盖全局 ai：
+          # options:
+          #   ai:
+          #     model: "gpt-4o-mini"
+
+        # 3. 静态图验证码 + 文本回复型（CaptchaTextFlow）
+        - name: "Peach Emby"
+          handler: "peach"
+          bot_username: "peach_emby_bot"
+          enabled: true
+          options:
+            max_retries: 3
+
+        # 4. Telegram Mini App + HTTP API 型（MiniAppApiFlow）
+        - name: "Nebula Emby"
+          handler: "nebula"
+          bot_username: "Nebula_Account_bot"
+          enabled: true
+
+    # 可按需增加更多 Telegram 账号：
+    # - name: "备用账号"
+    #   phone: "+8613900139000"
+    #   session_name: "account2"
+    #   enabled: true
+    #   services:
+    #     - name: "Lily Emby"
+    #       handler: "lily"
+    #       bot_username: "lilyembybot"
+    #       enabled: true
+
+# 独立外部 HTTP/Web 签到服务（不依赖 Telegram 账号，与 TG 任务共享引擎与推送）
+external_services: []
+# 示例（在 src/autosignin/services/http/ 下新增对应 BaseHttpHandler 后即可启用）：
+# external_services:
+#   - name: "示例站点签到"
+#     handler: "demo_site"
+#     enabled: true
+#     options:
+#       url: "https://example.com/api/checkin"
+#       token: "your-token"
+
+# 多渠道签到结果推送配置
+notifications:
+  enabled: true
+  channels:
+    - type: "telegram"
+      enabled: true
+      # 从 @BotFather 创建 Bot 获取 Token
+      bot_token: "123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
+      # 推送目标用户 ID 或群组 ID（可从 @userinfobot 获取）
+      target: "123456789"

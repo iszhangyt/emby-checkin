@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autosignin"
+version = "2.0.0"
+description = "高可靠、可扩展的通用自动签到框架（支持 Telegram 生态与独立 HTTP 服务）"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyrogram>=2.0.0",
+    "pyyaml>=6.0",
+    "httpx>=0.25.0",
+    "pydantic>=2.0.0",
+    "Pillow>=10.0.0",
+    "imageio>=2.30.0",
+    "imageio-ffmpeg>=0.4.0",
+    "numpy>=1.24.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+]
+
+[project.scripts]
+autosignin = "autosignin.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src"]
+addopts = ["--basetemp=.pytest_tmp"]

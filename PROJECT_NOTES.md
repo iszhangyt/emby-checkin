@@ -1,222 +1,65 @@
-# Emby 自动签到 - 项目记录
+# AutoSignin — 项目架构与维护记录
 
-> 此文档记录项目实现情况，便于后续继续开发时参考。
+> 此文档记录重构后的框架架构、模块职责与当前活跃服务，便于后续扩展与维护。
 
-## 项目概述
+## 架构概览（v2.0）
 
-为多 Telegram 账号、多 Emby 服务器构建可扩展的自动签到框架。
+项目已从早期 Emby 专用脚本重构为通用的自动签到框架 `autosignin`（`src/autosignin/`），保持单次执行后退出的轻量调度模式。
 
-## 技术栈
+### 目录结构
 
-- **Python 3.10+**
-- **Pyrogram** - Telegram MTProto 客户端库
-- **PyYAML** - 配置文件解析
-- **httpx** - 异步 HTTP 客户端（用于 AI API 调用）
-
-## 目录结构
-
-```
-emby-signin/
-├── src/
-│   ├── config.py           # 配置加载
-│   ├── telegram_client.py  # Telegram 客户端封装
-│   ├── base_handler.py     # 签到处理器基类
-│   ├── registry.py         # 处理器注册中心
-│   ├── result.py           # 签到结果数据结构
-│   ├── notifier.py         # 签到结果推送
-│   ├── image_recognizer.py # AI 图像识别模块
-│   └── handlers/           # 各 Emby 服签到实现
-│       ├── zdz.py          # 终点站 Emby
-│       ├── shrek.py        # Shrek Emby
-│       ├── tanhua.py       # 探花 Emby
-│       ├── lily.py         # Lily Emby
-│       ├── nebula.py       # Nebula Emby
-│       └── peach.py        # Peach Emby
-├── doc/                    # 签到流程文档
-│   ├── zdz.md              # 终点站签到流程
-│   ├── tanhua.md           # 探花签到流程
-│   ├── Nebula.md           # Nebula 签到流程
-│   └── peach.md            # Peach 签到流程
-├── main.py                 # 主入口
-├── config.example.yaml     # 配置文件示例
-└── requirements.txt
-```
-
-## 核心设计
-
-### 签到处理器机制
-
-1. 每种 Emby 服需创建一个处理器类，继承 `BaseSigninHandler`
-2. 使用 `@register_handler("name")` 装饰器注册
-3. 配置文件中通过 `handler: "name"` 指定使用哪个处理器
-
-### 添加新的 Emby 服签到
-
-1. 在 `src/handlers/` 下创建新文件
-2. 继承 `BaseSigninHandler` 并实现 `signin()` 方法
-3. 使用装饰器注册
-
-```python
-from ..base_handler import BaseSigninHandler
-from ..registry import register_handler
-
-@register_handler("example")
-class ExampleHandler(BaseSigninHandler):
-    async def signin(self):
-        # 实现签到流程
-        pass
+```text
+src/autosignin/
+├── cli.py                       # CLI 参数与两阶段日志初始化
+├── __main__.py                  # python -m autosignin 入口
+├── core/
+│   ├── config.py                # Pydantic v2 强校验配置模型 + 全局/局部 AI 合并
+│   ├── result.py                # CheckinStatus(含 UNKNOWN/NO_HANDLER) / CheckinResult / CheckinReport
+│   ├── matcher.py               # 正则判定、积分提取、防空串安全按钮匹配
+│   ├── http_client.py           # 指数退避重试异步 HTTP 客户端
+│   ├── registry.py              # 服务处理器 & 通知渠道自动扫描注册中心
+│   ├── logging.py               # 日志分级与第三方底层库降噪
+│   └── engine.py                # 统一调度引擎（账号/服务异常隔离 + TG/HTTP 双通道）
+├── clients/
+│   └── telegram.py              # TelegramClientWrapper + BotSession（水位线 + 事件驱动 + ClickOutcome）
+├── providers/
+│   ├── media.py                 # 图片 MIME 魔数识别 + GIF/MP4 帧稳定性掩码暗化合成
+│   └── vision.py                # VisionRecognizer 抽象接口 + OpenAI 兼容实现
+├── notifiers/
+│   ├── base.py                  # BaseNotifier 多渠道推送抽象
+│   └── telegram.py              # TelegramBotNotifier（HTML 安全转义 + 4096 自动分片 + 重试）
+├── flows/
+│   ├── base.py                  # BaseCheckinHandler / BaseTelegramHandler / BaseHttpHandler
+│   ├── direct_button.py         # 直接按钮签到模板
+│   ├── captcha_button.py        # 图/GIF 验证码 + 按钮选择模板
+│   ├── captcha_text.py          # 图验证码 + 文本回复模板
+│   └── miniapp_api.py           # Telegram Mini App + HTTP API 模板
+└── services/
+    ├── telegram/                # 当前活跃的 Telegram 签到服务（自动发现）
+    │   ├── lily.py
+    │   ├── zdz.py
+    │   ├── peach.py
+    │   └── nebula.py
+    └── http/                    # 独立外部 HTTP/Web 签到服务目录（自动发现）
 ```
 
-## 已实现的签到处理器
+## 当前已迁移的活跃服务
 
-### 终点站 Emby (`zdz`)
+| 处理器名 | 服务名称 | 机器人 | 所属交互模板 | 积分单位 | 所需 AI |
+|---|---|---|---|---|---|
+| `lily` | Lily Emby | `@lilyembybot` | `DirectButtonFlow` | 金币 | 否 |
+| `zdz` | 终点站 Emby | `@EmbyPublicBot` | `CaptchaButtonFlow` | 积分 | 是（语义分类，不可重试） |
+| `peach` | Peach Emby | `@peach_emby_bot` | `CaptchaTextFlow` | 积分 | 是（字母数字 OCR，可重试 3 次） |
+| `nebula` | Nebula Emby | `@Nebula_Account_bot` | `MiniAppApiFlow` | 牛币 | 否 |
 
-| 项 | 值 |
-|---|---|
-| 处理器名 | `zdz` |
-| 机器人 | `@EmbyPublicBot` |
-| 命令 | `/checkin` |
-| 验证方式 | 图片验证码 + 按钮选择 |
-| 所需配置 | AI API Key（支持 OpenAI/Gemini） |
+> 注：旧版中的 `shrek` 和 `tanhua` 服务已按要求下线移除；原 `tanhua` 的 GIF/MP4 帧稳定性掩码合成算法与防空串选项匹配能力已分别沉淀至 `providers/media.py` 与 `core/matcher.py`，可供后续动态验证码服务直接复用。
 
-**签到流程：**
-1. 发送 `/checkin`
-2. 机器人返回带图片的验证消息
-3. AI 识别图片内容
-4. 点击匹配的按钮
-5. 返回签到结果（成功/失败/已签到）
+## 重构变更记录
 
-### Shrek Emby (`shrek`)
-
-| 项 | 值 |
-|---|---|
-| 处理器名 | `shrek` |
-| 机器人 | `@shrekpublic_bot` |
-| 命令 | `/start` |
-| 验证方式 | 无验证，直接签到 |
-| 所需配置 | 无 |
-
-**签到流程：**
-1. 发送 `/start` 调出面板
-2. 点击"签到"按钮
-3. 直接签到成功
-
-### 探花 Emby (`tanhua`)
-
-| 项 | 值 |
-|---|---|
-| 处理器名 | `tanhua` |
-| 机器人 | `@TanhuaTvBot` |
-| 命令 | `/start` |
-| 验证方式 | GIF 验证码 + 按钮选择 |
-| 所需配置 | AI API Key |
-
-**签到流程：**
-1. 发送 `/start` 调出面板
-2. 点击"个人信息"按钮
-3. 点击"签到"按钮
-4. AI 识别 GIF 验证码（多帧合成）
-5. 点击匹配的验证码按钮
-6. 验证码错误时自动重试（最多 3 次）
-
-**支持的消息模式：**
-- 成功: "签到获得积分: X，当前积分: X"
-- 已签到: "今日已签到"
-- 失败: "验证码错误"
-
-**特性：**
-- GIF 动画帧提取和暗化叠加合成
-- 消息更新轮询机制（解决网络延迟）
-- 验证码失败自动重试（最多 3 次）
-
-### Lily Emby (`lily`)
-
-| 项 | 值 |
-|---|---|
-| 处理器名 | `lily` |
-| 机器人 | `@lilyembybot` |
-| 命令 | `/start` |
-| 验证方式 | 无验证，直接签到 |
-| 所需配置 | 无 |
-
-**签到流程：**
-1. 发送 `/start` 调出面板
-2. 点击"签到"按钮
-3. 直接签到成功（原消息被删除）
-
-**支持的消息模式：**
-- 成功: "签到成功 | X 金币，当前持有 | X 金币"
-- 已签到: "您今天已经签到过了"（回调弹窗）
-- 无权签到: "您无权签到"（回调弹窗）
-
-### Nebula Emby (`nebula`)
-
-| 项 | 值 |
-|---|---|
-| 处理器名 | `nebula` |
-| 机器人 | `@Nebula_Account_bot` |
-| 命令 | 无（直接调用 API） |
-| 验证方式 | Mini Apps + HTTP API |
-| 所需配置 | 无 |
-
-**签到流程：**
-1. 通过 RequestWebView 获取 Web App 认证信息
-2. 调用 /api/v1/tg/info 检查签到状态
-3. 调用 /api/v1/tg/checkin 执行签到
-
-**API 响应：**
-- 成功: `{"code":200,"message":"Success","data":{"coin":5}}`
-- 已签到: `{"code":500,"message":"Failed to check in","data":null}`
-
-### Peach Emby (`peach`)
-
-| 项 | 值 |
-|---|---|
-| 处理器名 | `peach` |
-| 机器人 | `@peach_emby_bot` |
-| 命令 | `/start` |
-| 验证方式 | 静态图片验证码 + 发送文本 |
-| 所需配置 | AI 配置 |
-
-**签到流程：**
-1. 发送 /start 调出面板
-2. 点击"签到"按钮
-3. 收到验证码图片，AI 识别
-4. 直接发送验证码文本（不区分大小写）
-5. 验证成功则签到完成
-
-**特点：**
-- 验证码错误后可重新签到（最多 3 次）
-- 重复签到时消息被修改为"您今天已经签到过了"
-
-## AI 图像识别
-
-模块 `image_recognizer.py` 支持所有兼容 OpenAI 格式的模型：
-
-| 服务 | API Base | 模型示例 |
-|------|----------|---------|
-| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
-| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.0-flash` |
-
-## 签到类型分类
-
-根据 task.md 描述，目前已知的签到类型：
-
-1. **直接签到型** - 点击签到按钮后直接成功 ✅ (Shrek, Lily)
-2. **发送验证码型** - 点击后需发送正确验证码文本 ✅ (Peach)
-3. **按钮验证码型** - 点击后消息更新，出现验证码按钮选项 ✅ (终点站, 探花)
-4. **图片验证码型** - 需要 AI 识别图片内容 ✅ (终点站, 探花, Peach)
-5. **Mini Apps 型** - 通过 Web App API 签到 ✅ (Nebula)
-
-## 更新日志
-
-- **2026-01-11**: 完成项目框架搭建
-- **2026-01-11**: 实现终点站 Emby 签到处理器（图片验证码 + AI 识别）
-- **2026-01-11**: 实现 Shrek Emby 签到处理器（直接签到型）
-- **2026-01-11**: 实现探花 Emby 签到处理器（GIF 验证码 + AI 识别）
-- **2026-01-11**: 优化探花处理器：消息更新轮询、验证码重试机制、已签到检测
-- **2026-01-11**: 消息推送改用 Bot Token，账号配置支持 enabled 字段
-- **2026-01-11**: 实现 Lily Emby 签到处理器（直接签到型）
-- **2026-01-12**: 实现 Nebula Emby 签到处理器（Mini Apps + HTTP API）
-- **2026-01-12**: 实现 Peach Emby 签到处理器（图片验证码 + 发送文本）
-
+- **2026-12-13 (v2.0.0)**：
+  - 全面重构为通用自动签到框架 `autosignin`，支持 Telegram 生态为主 + 独立 HTTP/Web 外部服务扩展；
+  - 引入 Pydantic v2 强校验配置与全局默认 AI / 局部覆盖机制；
+  - 实现 `BotSession` 水位线 + 事件监听 + 轮询兜底机制，根除盲等抓旧消息与兜底假成功问题；
+  - 修复按钮清洗空串导致的误匹配漏洞，沉淀通用 GIF 帧合成与图片 MIME 自动检测；
+  - 推送层抽象为多渠道 `BaseNotifier`，Telegram 推送改用安全 HTML 转义与 4096 字符自动分片；
+  - 建立完整的 `pytest` 单元测试套件覆盖核心底座、4 个活跃服务、外部 HTTP 扩展与异常隔离。
