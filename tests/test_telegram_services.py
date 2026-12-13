@@ -224,29 +224,60 @@ async def test_zdz_unmatched_ai_option_fails_safely() -> None:
     assert tg.clicked_callbacks == []  # 绝不乱点无关按钮
 
 
-# ==================== Peach (CaptchaTextFlow) ====================
+# ==================== Peach (CaptchaTextFlow + 可选账号信息补查) ====================
+
+PEACH_PANEL_BUTTONS = [
+    [FakeButton("🍉 追番表", b"anime_list")],
+    [
+        FakeButton("🔱账号", b"account"),
+        FakeButton("  🔖兑换中心", b"redeem_menu"),
+        FakeButton("🕹️签到", b"checkin"),
+    ],
+    [
+        FakeButton("💡服务器", b"server_info"),
+        FakeButton("🛠️帮助", b"help_mention"),
+        FakeButton("❌ 关闭", b"close"),
+    ],
+]
+
+PEACH_ACCOUNT_INFO_SAMPLE = (
+    "【个人信息查询】\n\n"
+    "当前时间：2026-12-14  00:24\n"
+    "Emby用户名： ***\n"
+    "初始密码： ***\n\n"
+    "Emby最近登录时间：2026-11-12 16:28:06\n"
+    "Emby最近活动时间：2026-12-13 08:18:45\n"
+    "Emby最近观看时间:  2026-12-07 09:16:42\n\n"
+    "账户状态： 🟢 正常\n\n\n"
+    "⚡线路一二自测，不行就挂代理！"
+)
 
 
 async def test_peach_captcha_retry_then_success() -> None:
     attempt = 0
 
     def on_send(client: FakeTelegramClient, text: str, _sent_id: int) -> None:
-        nonlocal attempt
         if text == "/start":
-            client.push_bot_message(text="Peach 面板", buttons=[[FakeButton("签到", b"peach_sign")]])
-        elif text == "BAD1":
-            client.push_bot_message(text="验证码错误，请重新签到")
-        elif text == "OK88":
-            client.push_bot_message(text="签到成功，获得了 12积分\n总积分：1869")
+            client.push_bot_message(
+                text="🍉欢迎使用 Peach Bot!\n\n📠请在下方选择您要使用的功能!\n\n⚡️有任何问题请先看帮助",
+                buttons=PEACH_PANEL_BUTTONS,
+            )
+        elif text == "CE7Y":
+            client.push_bot_message(text="验证码错误!")
+        elif text == "DDE9":
+            client.push_bot_message(text="🎉 签到成功，获得了 17积分\n💰总积分：5988")
 
-    def on_click(client: FakeTelegramClient, _mid: int, _data: bytes) -> None:
+    def on_click(client: FakeTelegramClient, msg_id: int, data: bytes) -> None:
         nonlocal attempt
+        assert data == b"checkin"
         attempt += 1
-        client.push_bot_message(caption="请输入验证码(不区分大小写)", photo=FakeMedia(FAKE_PNG))
+        # 2026-12-14 实测：未签到时删除原面板并发送 500x150 验证码图片
+        client.delete_message(msg_id)
+        client.push_bot_message(caption="请输入验证码(不区分大小写):", photo=FakeMedia(FAKE_PNG))
         return None
 
     tg = FakeTelegramClient(on_send=on_send, on_click=on_click)
-    vision = FakeVisionRecognizer(["bad-1", "ok 88"])
+    vision = FakeVisionRecognizer(["ce-7y", "dd e9"])
     cfg = TelegramServiceConfig(name="Peach", handler="peach", bot_username="peach_emby_bot")
     handler = PeachHandler(
         tg.open_bot_session("peach_emby_bot", 2),
@@ -259,17 +290,27 @@ async def test_peach_captcha_retry_then_success() -> None:
 
     result = await handler.run()
     assert result.status == CheckinStatus.SUCCESS
-    assert result.points_earned == 12
-    assert result.total_points == 1869
+    assert result.points_earned == 17
+    assert result.total_points == 5988
+    assert result.points_unit == "积分"
     assert attempt == 2
+    assert tg.marked_read_chats == ["peach_emby_bot"]
 
 
 async def test_peach_already_signed_via_panel_edit() -> None:
     def on_send(client: FakeTelegramClient, _text: str, _sent_id: int) -> None:
-        client.push_bot_message(text="Peach 面板", buttons=[[FakeButton("签到", b"peach_sign")]])
+        client.push_bot_message(
+            text="🍉欢迎使用 Peach Bot!",
+            buttons=PEACH_PANEL_BUTTONS,
+        )
 
     def on_click(client: FakeTelegramClient, msg_id: int, _data: bytes) -> None:
-        client.edit_bot_message(msg_id, text="您今天已经签到过了\n当前积分:1899", buttons=[])
+        # 2026-12-14 实测：已签到时原地编辑面板并保留全部按钮
+        client.edit_bot_message(
+            msg_id,
+            text="您今天已经签到过了\n💰 当前积分:5988\n🪙 当前Peach币:0",
+            buttons=PEACH_PANEL_BUTTONS,
+        )
         return None
 
     tg = FakeTelegramClient(on_send=on_send, on_click=on_click)
@@ -280,23 +321,345 @@ async def test_peach_already_signed_via_panel_edit() -> None:
     ).run()
 
     assert result.status == CheckinStatus.ALREADY_SIGNED
-    assert result.total_points == 1899
+    assert result.total_points == 5988
+    assert result.extra_info == {"Peach币": "0"}
+    # 默认不执行耗时的 🔱账号 -> 👑账号信息 补查
+    assert [cb for _mid, cb in tg.clicked_callbacks] == [b"checkin"]
+
+
+async def test_peach_recovers_stale_captcha_session_and_rechecks_wrong_length() -> None:
+    start_calls = 0
+
+    def on_send(client: FakeTelegramClient, text: str, _sent_id: int) -> None:
+        nonlocal start_calls
+        if text == "/start":
+            start_calls += 1
+            if start_calls == 1:
+                # 2026-12-11 历史实测：残留验证码等待态收到 /start 会回“验证码错误!”并退出等待态
+                client.push_bot_message(text="验证码错误!")
+            else:
+                client.push_bot_message(text="🍉欢迎使用 Peach Bot!", buttons=PEACH_PANEL_BUTTONS)
+        elif text == "DDE9":
+            client.push_bot_message(text="🎉 签到成功，获得了 13积分\n💰总积分：5941")
+
+    def on_click(client: FakeTelegramClient, msg_id: int, _data: bytes) -> None:
+        client.delete_message(msg_id)
+        client.push_bot_message(caption="请输入验证码(不区分大小写):", photo=FakeMedia(FAKE_PNG))
+        return None
+
+    tg = FakeTelegramClient(on_send=on_send, on_click=on_click)
+    # AI 首次返回 3 位非预期长度，触发同图纠偏复认后得到 4 位 DDE9
+    vision = FakeVisionRecognizer(["G7Y", "DDe9"])
+    cfg = TelegramServiceConfig(
+        name="Peach",
+        handler="peach",
+        bot_username="peach_emby_bot",
+        options={"max_retries": 1},
+    )
+    handler = PeachHandler(
+        tg.open_bot_session("peach_emby_bot", 2), cfg, "moko", vision=vision, timeout=2
+    )
+    handler.retry_delay = 0.01
+
+    result = await handler.run()
+    assert result.status == CheckinStatus.SUCCESS
+    assert result.points_earned == 13
+    assert result.total_points == 5941
+    # 确认没有把 3 位错误结果发给机器人，且二次调用 AI 携带了长度纠偏提示
+    assert tg.sent_texts == ["/start", "/start", "DDE9"]
+    assert len(vision.calls) == 2
+    assert "严格恰好包含 4 个字符" in vision.calls[1][1]
+
+
+async def test_peach_unknown_and_failed_classification() -> None:
+    # 1. 未知回复绝不假成功
+    def on_send_unknown(client: FakeTelegramClient, text: str, _sid: int) -> None:
+        if text == "/start":
+            client.push_bot_message(text="面板", buttons=PEACH_PANEL_BUTTONS)
+        else:
+            client.push_bot_message(text="系统升级维护中，请稍后再试")
+
+    def on_click_captcha(client: FakeTelegramClient, msg_id: int, _d: bytes) -> None:
+        client.delete_message(msg_id)
+        client.push_bot_message(caption="请输入验证码(不区分大小写):", photo=FakeMedia(FAKE_PNG))
+        return None
+
+    tg_unknown = FakeTelegramClient(on_send=on_send_unknown, on_click=on_click_captcha)
+    cfg = TelegramServiceConfig(name="Peach", handler="peach", bot_username="peach_emby_bot")
+    res_unknown = await PeachHandler(
+        tg_unknown.open_bot_session("peach_emby_bot", 2),
+        cfg,
+        "moko",
+        vision=FakeVisionRecognizer(["GD6X"]),
+        timeout=2,
+    ).run()
+    assert res_unknown.status == CheckinStatus.UNKNOWN
+    assert not res_unknown.is_success
+
+    # 2. 封禁/未注册明确归类为 FAILED 并提取精确错误原因
+    tg_banned = FakeTelegramClient(
+        on_send=lambda c, _t, _sid: c.push_bot_message(text="面板", buttons=PEACH_PANEL_BUTTONS),
+        on_click=lambda c, mid, _d: (c.edit_bot_message(mid, text="您的账号已封禁，无法签到"), None)[1],
+    )
+    res_banned = await PeachHandler(
+        tg_banned.open_bot_session("peach_emby_bot", 2),
+        cfg,
+        "moko",
+        vision=FakeVisionRecognizer([]),
+        timeout=2,
+    ).run()
+    assert res_banned.status == CheckinStatus.FAILED
+    assert res_banned.error == "账号已封禁"
+
+
+async def test_peach_optional_enrich_info_and_graceful_degrade() -> None:
+    abnormal_account_info = PEACH_ACCOUNT_INFO_SAMPLE.replace("账户状态： 🟢 正常", "账户状态： 🔴 已封禁")
+
+    def on_send(client: FakeTelegramClient, text: str, _sid: int) -> None:
+        if text == "/start":
+            client.push_bot_message(text="🍉欢迎使用 Peach Bot!", buttons=PEACH_PANEL_BUTTONS)
+
+    def on_click(client: FakeTelegramClient, msg_id: int, data: bytes) -> None:
+        if data == b"checkin":
+            client.edit_bot_message(
+                msg_id,
+                text="您今天已经签到过了\n💰 当前积分:5988\n🪙 当前Peach币:2",
+                buttons=PEACH_PANEL_BUTTONS,
+            )
+        elif data == b"account":
+            client.edit_bot_message(
+                msg_id,
+                text="💖【账号管理中心】",
+                buttons=[
+                    [FakeButton("👑账号信息", b"get_my_info"), FakeButton("↩返回", b"go_back")],
+                ],
+            )
+        elif data == b"get_my_info":
+            client.edit_bot_message(
+                msg_id,
+                text=abnormal_account_info,
+                buttons=[[FakeButton("❌关闭", b"close")]],
+            )
+        return None
+
+    # 1. 开启 enrich_info: 重复签到直接复用当前面板导航 🔱账号 -> 👑账号信息（无需重发 /start）
+    tg = FakeTelegramClient(on_send=on_send, on_click=on_click)
+    cfg_on = TelegramServiceConfig(
+        name="Peach",
+        handler="peach",
+        bot_username="peach_emby_bot",
+        options={"enrich_info": "true"},
+    )
+    res = await PeachHandler(
+        tg.open_bot_session("peach_emby_bot", 2),
+        cfg_on,
+        "moko",
+        vision=FakeVisionRecognizer([]),
+        timeout=2,
+    ).run()
+    assert res.status == CheckinStatus.ALREADY_SIGNED
+    assert res.total_points == 5988
+    assert res.extra_info == {"Peach币": "2", "最近观看": "2026-12-07", "状态": "已封禁"}
+    assert tg.sent_texts == ["/start"]  # 复用了原面板，未重复发送 /start
+    assert [cb for _mid, cb in tg.clicked_callbacks] == [b"checkin", b"account", b"get_my_info"]
+
+    # 2. 补查阶段抛出异常时必须静默降级，绝不覆盖主签到成功结果
+    def on_click_fail_enrich(client: FakeTelegramClient, msg_id: int, data: bytes) -> None:
+        if data == b"checkin":
+            client.edit_bot_message(
+                msg_id,
+                text="您今天已经签到过了\n💰 当前积分:5988\n🪙 当前Peach币:0",
+                buttons=PEACH_PANEL_BUTTONS,
+            )
+            return None
+        raise RuntimeError("模拟账号信息接口异常")
+
+    tg_err = FakeTelegramClient(on_send=on_send, on_click=on_click_fail_enrich)
+    res_degraded = await PeachHandler(
+        tg_err.open_bot_session("peach_emby_bot", 2),
+        cfg_on,
+        "moko",
+        vision=FakeVisionRecognizer([]),
+        timeout=2,
+    ).run()
+    assert res_degraded.status == CheckinStatus.ALREADY_SIGNED
+    assert res_degraded.total_points == 5988
+    assert res_degraded.extra_info == {"Peach币": "0"}
+    assert tg_err.marked_read_chats == ["peach_emby_bot"]
+
+
+async def test_peach_photo_terminal_reply_not_treated_as_captcha_and_expired_error_preserved() -> None:
+    # 1. 点击签到后机器人发来带封面图（photo）的业务终态新消息 -> 绝不可误当成验证码调用 AI
+    def on_send_panel(client: FakeTelegramClient, _t: str, _sid: int) -> None:
+        client.push_bot_message(text="🍉欢迎使用 Peach Bot!", buttons=PEACH_PANEL_BUTTONS)
+
+    def on_click_photo_banned(client: FakeTelegramClient, msg_id: int, _d: bytes) -> None:
+        client.delete_message(msg_id)
+        client.push_bot_message(
+            caption="您的账号已封禁，无法签到",
+            photo=FakeMedia(FAKE_PNG),
+        )
+        return None
+
+    tg_photo_banned = FakeTelegramClient(on_send=on_send_panel, on_click=on_click_photo_banned)
+    vision_unused = FakeVisionRecognizer(["SHOULD_NOT_CALL"])
+    cfg = TelegramServiceConfig(name="Peach", handler="peach", bot_username="peach_emby_bot")
+    res_banned = await PeachHandler(
+        tg_photo_banned.open_bot_session("peach_emby_bot", 2),
+        cfg,
+        "moko",
+        vision=vision_unused,
+        timeout=2,
+    ).run()
+    assert res_banned.status == CheckinStatus.FAILED
+    assert res_banned.error == "账号已封禁"
+    assert vision_unused.calls == []
+
+    # 1b. 点击签到后机器人发来带封面图的未知维护新消息 -> 返回 UNKNOWN 且绝不误送 AI
+    def on_click_photo_unknown(client: FakeTelegramClient, msg_id: int, _d: bytes) -> None:
+        client.delete_message(msg_id)
+        client.push_bot_message(
+            caption="系统临时维护中，请稍后再试",
+            photo=FakeMedia(FAKE_PNG),
+        )
+        return None
+
+    tg_photo_unknown = FakeTelegramClient(on_send=on_send_panel, on_click=on_click_photo_unknown)
+    vision_unused2 = FakeVisionRecognizer(["SHOULD_NOT_CALL"])
+    res_photo_unknown = await PeachHandler(
+        tg_photo_unknown.open_bot_session("peach_emby_bot", 2),
+        cfg,
+        "moko",
+        vision=vision_unused2,
+        timeout=2,
+    ).run()
+    assert res_photo_unknown.status == CheckinStatus.UNKNOWN
+    assert "系统临时维护中" in res_photo_unknown.message
+    assert vision_unused2.calls == []
+
+    # 2. 验证码超时/过期耗尽重试后，保留真实错误文案而非笼统写死“验证码错误”
+    def on_send_expired(client: FakeTelegramClient, text: str, _sid: int) -> None:
+        if text == "/start":
+            client.push_bot_message(text="面板", buttons=PEACH_PANEL_BUTTONS)
+        else:
+            client.push_bot_message(caption="验证码已过期，请重新签到", photo=FakeMedia(FAKE_PNG))
+
+    def on_click_captcha(client: FakeTelegramClient, msg_id: int, _d: bytes) -> None:
+        client.delete_message(msg_id)
+        client.push_bot_message(caption="请输入验证码(不区分大小写):", photo=FakeMedia(FAKE_PNG))
+        return None
+
+    tg_exp = FakeTelegramClient(on_send=on_send_expired, on_click=on_click_captcha)
+    cfg_once = TelegramServiceConfig(
+        name="Peach",
+        handler="peach",
+        bot_username="peach_emby_bot",
+        options={"max_retries": 1},
+    )
+    res_exp = await PeachHandler(
+        tg_exp.open_bot_session("peach_emby_bot", 2),
+        cfg_once,
+        "moko",
+        vision=FakeVisionRecognizer(["GD6X"]),
+        timeout=2,
+    ).run()
+    assert res_exp.status == CheckinStatus.FAILED
+    assert res_exp.error == "验证码已过期，请重新签到"
+
+    # 3. 直接调用 post_checkin_enrich（未经 checkin()）无 AttributeError，可自动重开面板补查
+    def on_click_account(client: FakeTelegramClient, msg_id: int, data: bytes) -> None:
+        if data == b"account":
+            client.edit_bot_message(
+                msg_id,
+                text="💖【账号管理中心】",
+                buttons=[[FakeButton("👑账号信息", b"get_my_info")]],
+            )
+        elif data == b"get_my_info":
+            client.edit_bot_message(msg_id, text=PEACH_ACCOUNT_INFO_SAMPLE)
+        return None
+
+    tg_direct = FakeTelegramClient(on_send=on_send_panel, on_click=on_click_account)
+    cfg_enrich = TelegramServiceConfig(
+        name="Peach",
+        handler="peach",
+        bot_username="peach_emby_bot",
+        options={"enrich_info": True},
+    )
+    handler = PeachHandler(
+        tg_direct.open_bot_session("peach_emby_bot", 2),
+        cfg_enrich,
+        "moko",
+        vision=FakeVisionRecognizer([]),
+        timeout=2,
+    )
+    enriched = await handler.post_checkin_enrich(handler.success(points_earned=10, total_points=6000))
+    assert enriched.extra_info == {"最近观看": "2026-12-07"}
 
 
 # ==================== Nebula (MiniAppApiFlow) ====================
 
+NEBULA_INFO_REAL_SAMPLE = {
+    "telegram_id": "***",
+    "emby_id": "***",
+    "has_emby_account": True,
+    "can_recover_emby": False,
+    "password": "***",
+    "balance": 407,
+    "has_plan": True,
+    "expire_time": "2027-12-15T13:04:36Z",
+    "has_check_in": True,
+    "disabled": False,
+    "next_check_in": "2026-12-14T00:00:00Z",
+    "is_admin": False,
+    "is_vip": False,
+    "last_play_history": {
+        "title": "***",
+        "play_time": "2026-12-02T00:50:24Z",
+    },
+}
 
-async def test_nebula_miniapp_checkin_success() -> None:
+
+async def test_nebula_miniapp_checkin_success_and_refresh_fallback() -> None:
+    from autosignin.services.telegram.nebula import _format_local_datetime
+
+    # 1. 标准成功：预查未签 -> guest/config 开放 -> POST 签到成功 -> 刷新余额、下次签到与到期时间
     info_calls = 0
 
     def http_handler(request: httpx.Request) -> httpx.Response:
         nonlocal info_calls
-        assert request.headers["X-Initdata"] == "query_id=1&hash=ok"
+        if request.url.path == "/api/v1/guest/config":
+            assert "x-initdata" not in {k.lower() for k in request.headers.keys()}
+            return httpx.Response(200, json={"code": 200, "message": "Success", "data": {"enable_checkin": "true"}})
+        assert request.headers["X-InitData"] == "query_id=1&hash=ok"
         if request.url.path == "/api/v1/tg/info":
             info_calls += 1
             if info_calls == 1:
-                return httpx.Response(200, json={"code": 200, "data": {"has_check_in": False, "balance": 100}})
-            return httpx.Response(200, json={"code": 200, "data": {"has_check_in": True, "balance": 105}})
+                return httpx.Response(
+                    200,
+                    json={
+                        "code": 200,
+                        "message": "Success",
+                        "data": {
+                            **NEBULA_INFO_REAL_SAMPLE,
+                            "has_check_in": False,
+                            "balance": 407,
+                            "next_check_in": "2026-12-14T00:00:00Z",
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "message": "Success",
+                    "data": {
+                        **NEBULA_INFO_REAL_SAMPLE,
+                        "has_check_in": True,
+                        "balance": 412,
+                        "next_check_in": "2026-12-15T00:00:00Z",
+                    },
+                },
+            )
         if request.url.path == "/api/v1/tg/checkin":
             return httpx.Response(200, json={"code": 200, "message": "Success", "data": {"coin": 5}})
         return httpx.Response(404)
@@ -317,36 +680,120 @@ async def test_nebula_miniapp_checkin_success() -> None:
 
     assert result.status == CheckinStatus.SUCCESS
     assert result.points_earned == 5
-    assert result.total_points == 105
+    assert result.total_points == 412
     assert result.points_unit == "牛币"
+    assert result.extra_info["下次签到"] == _format_local_datetime("2026-12-15T00:00:00Z")
+    assert result.extra_info["到期"] == _format_local_datetime("2027-12-15T13:04:36Z")
+    assert "状态" not in result.extra_info
+
+    # 2. 签到成功但后置刷新 /api/v1/tg/info 失败 -> 必须静默降级保持 SUCCESS，且不误报签到前旧余额
+    refresh_calls = 0
+
+    def http_refresh_fail(request: httpx.Request) -> httpx.Response:
+        nonlocal refresh_calls
+        if request.url.path == "/api/v1/guest/config":
+            return httpx.Response(503)  # 全站配置接口临时故障不阻断签到
+        if request.url.path == "/api/v1/tg/info":
+            refresh_calls += 1
+            if refresh_calls == 1:
+                return httpx.Response(
+                    200,
+                    json={"code": 200, "data": {**NEBULA_INFO_REAL_SAMPLE, "has_check_in": False, "balance": 100}},
+                )
+            return httpx.Response(502)
+        if request.url.path == "/api/v1/tg/checkin":
+            return httpx.Response(200, json={"code": 200, "message": "Success", "data": {"coin": 6}})
+        return httpx.Response(404)
+
+    http2 = RetryAsyncClient(timeout=5, max_retries=0)
+    http2._client = httpx.AsyncClient(transport=httpx.MockTransport(http_refresh_fail))
+    res_degraded = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2),
+        cfg,
+        "主账号",
+        http_client=http2,
+        timeout=2,
+    ).run()
+    await http2.aclose()
+
+    assert res_degraded.status == CheckinStatus.SUCCESS
+    assert res_degraded.points_earned == 6
+    assert res_degraded.total_points is None
+    assert "下次签到" not in res_degraded.extra_info
+    assert res_degraded.extra_info["到期"] == _format_local_datetime("2027-12-15T13:04:36Z")
 
 
-async def test_nebula_already_signed() -> None:
-    def http_handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "code": 200,
-                "data": {"has_check_in": True, "balance": 260, "next_check_in": "2026-12-14 00:00:00"},
-            },
-        )
+async def test_nebula_already_signed_and_account_status_variants() -> None:
+    from autosignin.services.telegram.nebula import _format_local_datetime
+
+    # 1. 使用 2026-12-14 现网脱敏样本验证已签到 + UTC 转本地时间 + 到期提取
+    def http_real_sample(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"code": 200, "message": "Success", "data": NEBULA_INFO_REAL_SAMPLE})
 
     http = RetryAsyncClient(timeout=5, max_retries=0)
-    http._client = httpx.AsyncClient(transport=httpx.MockTransport(http_handler))
+    http._client = httpx.AsyncClient(transport=httpx.MockTransport(http_real_sample))
     tg = FakeTelegramClient(web_app_init_data="query_id=2")
     cfg = TelegramServiceConfig(name="Nebula", handler="nebula", bot_username="Nebula_Account_bot")
 
     result = await NebulaHandler(
         tg.open_bot_session("Nebula_Account_bot", 2),
         cfg,
-        "主账号",
+        "moko",
         http_client=http,
         timeout=2,
     ).run()
     await http.aclose()
 
     assert result.status == CheckinStatus.ALREADY_SIGNED
-    assert result.total_points == 260
+    assert result.total_points == 407
+    assert result.extra_info["下次签到"] == _format_local_datetime("2026-12-14T00:00:00Z")
+    assert result.extra_info["到期"] == _format_local_datetime("2027-12-15T13:04:36Z")
+    assert "状态" not in result.extra_info
+
+    # 2. 缺失 has_check_in 时按未来 next_check_in 判定已签 + 冻结/过期可恢复告警 + 关闭 enrich_info
+    abnormal_data = {
+        "balance": 88,
+        "has_plan": False,
+        "has_emby_account": True,
+        "can_recover_emby": True,
+        "disabled": True,
+        "next_check_in": "2099-01-01T00:00:00Z",
+    }
+
+    http_abn = RetryAsyncClient(timeout=5, max_retries=0)
+    http_abn._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={"code": 200, "data": abnormal_data}))
+    )
+    res_abn = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2),
+        cfg,
+        "moko",
+        http_client=http_abn,
+        timeout=2,
+    ).run()
+    assert res_abn.status == CheckinStatus.ALREADY_SIGNED
+    assert res_abn.total_points == 88
+    assert res_abn.extra_info["到期"] == "已过期(7天内可恢复)"
+    assert res_abn.extra_info["状态"] == "已冻结"
+
+    cfg_no_enrich = TelegramServiceConfig(
+        name="Nebula",
+        handler="nebula",
+        bot_username="Nebula_Account_bot",
+        options={"enrich_info": "false"},
+    )
+    res_plain = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2),
+        cfg_no_enrich,
+        "moko",
+        http_client=http_abn,
+        timeout=2,
+    ).run()
+    await http_abn.aclose()
+    assert res_plain.status == CheckinStatus.ALREADY_SIGNED
+    assert "到期" not in res_plain.extra_info
+    assert "状态" not in res_plain.extra_info
+    assert "下次签到" in res_plain.extra_info
 
 
 async def test_zdz_missing_ai_key_and_already_signed() -> None:
@@ -401,30 +848,126 @@ async def test_peach_exhausts_retries_and_returns_failed() -> None:
     assert result.error == "验证码错误"
 
 
-async def test_nebula_failed_checkin_recheck_distinguishes_already_vs_error() -> None:
-    # 场景：首次查未签到，签到返回 500 Failed to check in，二次查仍未签到 -> 必须判 FAILED 而非假已签到
-    def http_handler(request: httpx.Request) -> httpx.Response:
+async def test_nebula_failed_checkin_recheck_guest_config_and_edge_cases() -> None:
+    tg = FakeTelegramClient(web_app_init_data="query_id=3")
+    cfg = TelegramServiceConfig(name="Nebula", handler="nebula", bot_username="Nebula_Account_bot")
+
+    # 1. 全站配置 enable_checkin="false" -> 提前返回 FAILED，绝不盲发 POST /api/v1/tg/checkin
+    post_called = False
+
+    def http_closed(request: httpx.Request) -> httpx.Response:
+        nonlocal post_called
+        if request.url.path == "/api/v1/tg/info":
+            return httpx.Response(200, json={"code": 200, "data": {"has_check_in": False, "balance": 50}})
+        if request.url.path == "/api/v1/guest/config":
+            return httpx.Response(200, json={"code": 200, "data": {"enable_checkin": "false"}})
+        if request.url.path == "/api/v1/tg/checkin":
+            post_called = True
+        return httpx.Response(404)
+
+    http_c = RetryAsyncClient(timeout=5, max_retries=0)
+    http_c._client = httpx.AsyncClient(transport=httpx.MockTransport(http_closed))
+    res_closed = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_c, timeout=2
+    ).run()
+    await http_c.aclose()
+    assert res_closed.status == CheckinStatus.FAILED
+    assert "暂未开放签到" in (res_closed.error or "")
+    assert not post_called
+
+    # 2. 首次查未签 -> POST 返回 500 Failed to check in -> 二次查仍未签 -> 判 FAILED（不假已签）
+    def http_real_fail(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/guest/config":
+            return httpx.Response(200, json={"code": 200, "data": {"enable_checkin": "true"}})
         if request.url.path == "/api/v1/tg/info":
             return httpx.Response(200, json={"code": 200, "data": {"has_check_in": False, "balance": 50}})
         return httpx.Response(500, json={"code": 500, "message": "Failed to check in", "data": None})
 
-    http = RetryAsyncClient(timeout=5, max_retries=0)
-    http._client = httpx.AsyncClient(transport=httpx.MockTransport(http_handler))
-    tg = FakeTelegramClient(web_app_init_data="query_id=3")
-    cfg = TelegramServiceConfig(name="Nebula", handler="nebula", bot_username="Nebula_Account_bot")
-
-    result = await NebulaHandler(
-        tg.open_bot_session("Nebula_Account_bot", 2),
-        cfg,
-        "主账号",
-        http_client=http,
-        timeout=2,
+    http_f = RetryAsyncClient(timeout=5, max_retries=0)
+    http_f._client = httpx.AsyncClient(transport=httpx.MockTransport(http_real_fail))
+    res_fail = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_f, timeout=2
     ).run()
-    await http.aclose()
+    await http_f.aclose()
+    assert res_fail.status == CheckinStatus.FAILED
 
-    assert result.status == CheckinStatus.FAILED
+    # 3. 首次查未签 -> POST 返回 500 Failed to check in -> 二次查确认已签 -> 判 ALREADY_SIGNED
+    calls = 0
 
-    # 场景：无法获取 initData -> 返回 ERROR
+    def http_recheck_already(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if request.url.path == "/api/v1/guest/config":
+            return httpx.Response(200, json={"code": 200, "data": {"enable_checkin": "true"}})
+        if request.url.path == "/api/v1/tg/info":
+            calls += 1
+            return httpx.Response(
+                200,
+                json={"code": 200, "data": {"has_check_in": calls >= 2, "balance": 407}},
+            )
+        return httpx.Response(500, json={"code": 500, "message": "Failed to check in", "data": None})
+
+    http_a = RetryAsyncClient(timeout=5, max_retries=0)
+    http_a._client = httpx.AsyncClient(transport=httpx.MockTransport(http_recheck_already))
+    res_already = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_a, timeout=2
+    ).run()
+    await http_a.aclose()
+    assert res_already.status == CheckinStatus.ALREADY_SIGNED
+    assert res_already.total_points == 407
+
+    # 4. 签到返回 200 但缺 coin -> 返回 UNKNOWN 绝不假成功
+    def http_unknown(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/guest/config":
+            return httpx.Response(200, json={"code": 200, "data": {"enable_checkin": "true"}})
+        if request.url.path == "/api/v1/tg/info":
+            return httpx.Response(200, json={"code": 200, "data": {"has_check_in": False, "balance": 50}})
+        return httpx.Response(200, json={"code": 200, "message": "Success", "data": {}})
+
+    http_u = RetryAsyncClient(timeout=5, max_retries=0)
+    http_u._client = httpx.AsyncClient(transport=httpx.MockTransport(http_unknown))
+    res_unknown = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_u, timeout=2
+    ).run()
+    await http_u.aclose()
+    assert res_unknown.status == CheckinStatus.UNKNOWN
+    assert not res_unknown.is_success
+
+    # 5. HTTP 400 sign is missing、HTTP 429 频率限制、请求超时 TIMEOUT、initData 缺失 ERROR
+    http_400 = RetryAsyncClient(timeout=5, max_retries=0)
+    http_400._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(400, json={"code": 400, "message": "sign is missing", "data": None})
+        )
+    )
+    res_400 = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_400, timeout=2
+    ).run()
+    await http_400.aclose()
+    assert res_400.status == CheckinStatus.FAILED
+    assert "sign is missing" in (res_400.error or "")
+
+    http_429 = RetryAsyncClient(timeout=5, max_retries=0)
+    http_429._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(429, text="Too Many Requests"))
+    )
+    res_429 = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_429, timeout=2
+    ).run()
+    await http_429.aclose()
+    assert res_429.status == CheckinStatus.FAILED
+    assert "429" in (res_429.error or "")
+
+    def raise_timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    http_to = RetryAsyncClient(timeout=5, max_retries=0)
+    http_to._client = httpx.AsyncClient(transport=httpx.MockTransport(raise_timeout))
+    res_to = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_to, timeout=2
+    ).run()
+    await http_to.aclose()
+    assert res_to.status == CheckinStatus.TIMEOUT
+
     tg_empty = FakeTelegramClient(web_app_init_data=None)
     res_err = await NebulaHandler(
         tg_empty.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", timeout=2
