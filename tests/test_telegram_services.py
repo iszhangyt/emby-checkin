@@ -1,4 +1,4 @@
-"""活跃 Telegram 签到服务（Lily、ZDZ、Peach、Nebula、ZPR）完整状态机测试。"""
+"""活跃 Telegram 签到服务（Lily、ZDZ、Peach、Nebula、ZPR、ZZM）完整状态机测试。"""
 import json
 import httpx
 
@@ -10,8 +10,16 @@ from autosignin.services.telegram.nebula import NebulaHandler
 from autosignin.services.telegram.peach import PeachHandler
 from autosignin.services.telegram.zdz import ZdzHandler
 from autosignin.services.telegram.zpr import ZprHandler
+from autosignin.services.telegram.zzm import ZzmHandler, solve_math_expression
 
-from .conftest import FakeButton, FakeMedia, FakeMessage, FakeTelegramClient, FakeVisionRecognizer
+from .conftest import (
+    FakeButton,
+    FakeMedia,
+    FakeMessage,
+    FakeTelegramClient,
+    FakeVisionRecognizer,
+    FakeWebApp,
+)
 
 FAKE_PNG = b"\x89PNG\r\n\x1a\nfake-png"
 
@@ -1424,3 +1432,549 @@ async def test_zpr_502_html_gateway_error_returns_error() -> None:
 
     assert result.status == CheckinStatus.ERROR
     assert "HTTP 502" in (result.error or "")
+
+
+# ==================== ZZM (这只猫 Emby 双通道签到：面板算术验证 + Mini App Cookie API) ====================
+
+ZZM_PANEL_TEXT = (
+    "✨ 只有你想见我的时候我们的相遇才有意义\n\n"
+    "🍉你好鸭 *** 请选择功能👇\n\n"
+    "🌐 使用 MINIAPP 可以求片、工单、商店等。点击下方 MINIAPP 按钮进入。"
+)
+
+ZZM_MYINFO_NORMAL = (
+    "· 🍉 TG&名称 | ***\n"
+    "· 🍒 识别のID | ***\n"
+    "· 🍓 当前状态 | 正常 / LV1\n"
+    "· 🍥 持有猫币 | 5199\n"
+    "· 💠 账号名称 | ***\n"
+    "· 🚨 到期时间 | 2027-01-12 01:30:09\n"
+    "· 🔋 上次活动 | 2026-12-01 09:08:41\n"
+    "· 📅 过去30天 | 0 分钟"
+)
+
+
+def _zzm_panel_buttons(mini_url: str = "https://user.covh.eu.org/mini") -> list[list[FakeButton]]:
+    return [
+        [FakeButton("🌐 MINIAPP", callback_data=None, web_app=FakeWebApp(mini_url))],
+        [FakeButton("️👥 用户功能", b"members"), FakeButton("🌐 服务器", b"server")],
+        [FakeButton("🎯 签到", b"checkin")],
+    ]
+
+
+def test_zzm_solve_math_expression_handles_operators_and_rejects_unsafe() -> None:
+    assert solve_math_expression("🧮 签到验证\n\n4 + 5 = ?\n\n请选择正确答案") == 9
+    assert solve_math_expression("12 - 7 = ？") == 5
+    assert solve_math_expression("6 × 7 = ?") == 42
+    assert solve_math_expression("18 ÷ 3 = ?") == 6
+    assert solve_math_expression("3 ＋ 4 － 2 ＝ ?") == 5
+    assert solve_math_expression("(4 + 5) × 2 = ?") == 18
+    assert solve_math_expression("( 4 + 5 ) × 2 = ？") == 18
+    assert solve_math_expression("4 + 5 = 9") is None  # 已有答案的普通等式不误判为待解题目
+    assert solve_math_expression("当前等级 1\n- 2026 = 正常") is None  # 禁止跨行误拼数字
+    assert solve_math_expression("7 ÷ 2 = ?") is None  # 非整除拒绝猜测
+    assert solve_math_expression("__import__('os') = ?") is None
+    assert solve_math_expression("无算术题文案") is None
+
+
+async def test_zzm_dual_checkin_both_success_sums_points_and_keeps_cookie_isolated() -> None:
+    """完整复现 2026-12-14 现场双签成功时序：面板算术题 +6 -> 网页 API +6 -> 合计 +12、余额 5199"""
+    def on_send(client: FakeTelegramClient, text: str, _sent_id: int) -> None:
+        if text == "/start":
+            # 模拟并发系统推送【到期检测】先于主面板到达
+            client.push_bot_message(
+                text="【到期检测】\n#id*** 续期账户 ***\n在当前时间自动续期30天\n📅实时到期: 2027-01-12 01:30:09"
+            )
+            client.push_bot_message(
+                text=ZZM_PANEL_TEXT,
+                buttons=_zzm_panel_buttons("https://user.covh.eu.org/mini"),
+            )
+
+    def on_click(client: FakeTelegramClient, msg_id: int, data: bytes) -> str | None:
+        if data == b"checkin":
+            # 注意故意把 "19" 放前面，验证不会错匹配，必须精准命中 "9"
+            client.push_bot_message(
+                text=(
+                    "🧮 签到验证\n\n"
+                    "4 + 5 = ?\n\n"
+                    "请选择正确答案，答对后完成签到。\n"
+                    "题目 2 分钟有效，每题只能选择一次。"
+                ),
+                buttons=[
+                    [FakeButton("19", b"checkin:tok1:0"), FakeButton("7", b"checkin:tok1:1")],
+                    [FakeButton("10", b"checkin:tok1:2"), FakeButton("9", b"checkin:tok1:3")],
+                ],
+            )
+            return None
+        if data == b"checkin:tok1:3":
+            # 真实线上时序：先弹过渡提示“答案正确，正在签到…”，再原地编辑原题消息为签到成功
+            client.edit_bot_message(
+                msg_id,
+                text="🎉 签到成功 | 6 猫币\n💴 当前持有 | 5193 猫币\n⏳ 签到日期 | 2026-12-14",
+                buttons=[],
+            )
+            return "答案正确，正在签到…"
+        return "答案错误"
+
+    seen_cookies: list[str] = []
+
+    def http_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/telegram":
+            payload = json.loads(request.content.decode("utf-8"))
+            assert payload["initData"] == "query_id=zzm_ok"
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "qp_session=sess_abc123; Path=/; HttpOnly"},
+                json={"ok": True, "data": {"user": {"status": "normal"}}, "message": "OK"},
+            )
+        if request.url.path == "/api/user/profile":
+            seen_cookies.append(request.headers.get("cookie", ""))
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "data": {
+                        "profile": {
+                            "score": 5193,
+                            "checkedInToday": False,
+                            "expiry": "2027-01-12 01:30:09",
+                            "status": "normal",
+                            "statusText": "正常用户",
+                            "expired": False,
+                            "isWhitelist": False,
+                        }
+                    },
+                    "message": "OK",
+                },
+            )
+        if request.url.path == "/api/user/checkin":
+            seen_cookies.append(request.headers.get("cookie", ""))
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "data": {
+                        "awardedNow": True,
+                        "reward": 6,
+                        "newScore": 5199,
+                        "businessDay": "2026-12-14",
+                    },
+                    "message": "签到成功，+6 积分",
+                },
+            )
+        return httpx.Response(404)
+
+    tg = FakeTelegramClient(
+        on_send=on_send,
+        on_click=on_click,
+        web_app_init_data="query_id=zzm_ok",
+    )
+    http = RetryAsyncClient(timeout=5, max_retries=0)
+    http._client = httpx.AsyncClient(transport=httpx.MockTransport(http_handler))
+    cfg = TelegramServiceConfig(name="这只猫 Emby", handler="zzm", bot_username="zzmeb_bot")
+
+    result = await ZzmHandler(
+        tg.open_bot_session("zzmeb_bot", 2),
+        cfg,
+        "bbbzddd",
+        http_client=http,
+        timeout=2,
+    ).run()
+    await http.aclose()
+
+    assert result.status == CheckinStatus.SUCCESS
+    assert result.points_earned == 12
+    assert result.total_points == 5199
+    assert result.points_unit == "猫币"
+    assert result.extra_info == {"双签": "面板+6 / 网页+6", "到期": "2027-01-12 01:30"}
+    assert seen_cookies == ["qp_session=sess_abc123", "qp_session=sess_abc123"]
+    assert tg.web_app_requests == [("https://user.covh.eu.org/mini", False)]
+    # Mini App 档案已完整提供余额与到期，不应再发多余的 /myinfo
+    assert "/myinfo" not in tg.sent_texts
+    assert tg.marked_read_chats == ["zzmeb_bot"]
+
+
+async def test_zzm_dual_already_signed_and_awarded_now_false_no_double_count() -> None:
+    """双通道均已签到 & Mini App POST 返回 awardedNow=false 时不重复计分"""
+    def on_send(client: FakeTelegramClient, text: str, _sent_id: int) -> None:
+        if text == "/start":
+            client.push_bot_message(text=ZZM_PANEL_TEXT, buttons=_zzm_panel_buttons())
+
+    # 1. 面板弹窗已签 + profile.checkedInToday=True
+    def http_already(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/telegram":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "qp_session=s1; Path=/"},
+                json={"ok": True, "data": {}, "message": "OK"},
+            )
+        if request.url.path == "/api/user/profile":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "data": {
+                        "profile": {
+                            "score": 5199,
+                            "checkedInToday": True,
+                            "expiry": "2027-01-12 01:30:09",
+                            "status": "normal",
+                            "expired": False,
+                            "isWhitelist": True,
+                        }
+                    },
+                    "message": "OK",
+                },
+            )
+        return httpx.Response(500)
+
+    tg1 = FakeTelegramClient(
+        on_send=on_send,
+        on_click=lambda _c, _m, _d: "⭕ 您今天已经签到过了！",
+        web_app_init_data="init=1",
+    )
+    http1 = RetryAsyncClient(timeout=5, max_retries=0)
+    http1._client = httpx.AsyncClient(transport=httpx.MockTransport(http_already))
+    cfg = TelegramServiceConfig(name="这只猫 Emby", handler="zzm", bot_username="zzmeb_bot")
+
+    res1 = await ZzmHandler(
+        tg1.open_bot_session("zzmeb_bot", 2), cfg, "bbbzddd", http_client=http1, timeout=2
+    ).run()
+    await http1.aclose()
+
+    assert res1.status == CheckinStatus.ALREADY_SIGNED
+    assert res1.points_earned is None
+    assert res1.total_points == 5199
+    assert res1.extra_info == {"双签": "面板已签 / 网页已签", "到期": "白名单(永久)"}
+
+    # 2. 面板已签 + profile 未签但 POST /api/user/checkin 返回 awardedNow=false（历史已签）
+    def http_race_already(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/telegram":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "qp_session=s2; Path=/"},
+                json={"ok": True, "data": {}, "message": "OK"},
+            )
+        if request.url.path == "/api/user/profile":
+            return httpx.Response(
+                200,
+                json={"ok": True, "data": {"profile": {"score": 5199, "checkedInToday": False}}},
+            )
+        if request.url.path == "/api/user/checkin":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "data": {"awardedNow": False, "reward": 6, "newScore": 5199},
+                    "message": "今天已经签到过了，当前余额已同步",
+                },
+            )
+        return httpx.Response(404)
+
+    tg2 = FakeTelegramClient(
+        on_send=on_send,
+        on_click=lambda _c, _m, _d: "⭕ 您今天已经签到过了！",
+        web_app_init_data="init=2",
+    )
+    http2 = RetryAsyncClient(timeout=5, max_retries=0)
+    http2._client = httpx.AsyncClient(transport=httpx.MockTransport(http_race_already))
+    res2 = await ZzmHandler(
+        tg2.open_bot_session("zzmeb_bot", 2), cfg, "bbbzddd", http_client=http2, timeout=2
+    ).run()
+    await http2.aclose()
+
+    assert res2.status == CheckinStatus.ALREADY_SIGNED
+    assert res2.points_earned is None
+    assert res2.total_points == 5199
+    assert res2.extra_info["双签"] == "面板已签 / 网页已签"
+
+
+async def test_zzm_partial_failure_does_not_fake_success_and_unknown_not_success() -> None:
+    """单边成功 + 另一边失败必须暴露失败状态，未知响应绝不假成功"""
+    def on_send(client: FakeTelegramClient, text: str, _sent_id: int) -> None:
+        if text == "/start":
+            client.push_bot_message(text=ZZM_PANEL_TEXT, buttons=_zzm_panel_buttons())
+
+    def on_click_bot_ok(client: FakeTelegramClient, msg_id: int, data: bytes) -> str | None:
+        if data == b"checkin":
+            client.push_bot_message(
+                text="🧮 签到验证\n\n2 + 3 = ?",
+                buttons=[[FakeButton("5", b"checkin:t:0"), FakeButton("8", b"checkin:t:1")]],
+            )
+            return None
+        client.edit_bot_message(
+            msg_id,
+            text="🎉 签到成功 | 6 猫币\n💴 当前持有 | 5193 猫币\n⏳ 签到日期 | 2026-12-14",
+            buttons=[],
+        )
+        return "答案正确，正在签到…"
+
+    # 1. 面板成功 + Mini App 授权 400 失败 -> 总体 FAILED，双签保留“面板+6 / 网页失败”
+    http_fail = RetryAsyncClient(timeout=5, max_retries=0)
+    http_fail._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                400,
+                json={"ok": False, "message": "Telegram 授权数据无效", "code": "invalid_input"},
+            )
+        )
+    )
+    tg = FakeTelegramClient(
+        on_send=on_send,
+        on_click=on_click_bot_ok,
+        web_app_init_data="bad_init",
+    )
+    cfg = TelegramServiceConfig(name="这只猫 Emby", handler="zzm", bot_username="zzmeb_bot")
+
+    res = await ZzmHandler(
+        tg.open_bot_session("zzmeb_bot", 2), cfg, "bbbzddd", http_client=http_fail, timeout=2
+    ).run()
+    await http_fail.aclose()
+
+    assert res.status == CheckinStatus.FAILED
+    assert res.extra_info["双签"] == "面板+6 / 网页失败"
+    assert "Telegram 授权数据无效" in (res.error or "")
+
+    # 2. Mini App 返回缺少 awardedNow 的未知结构 -> 返回 UNKNOWN，拒绝假成功
+    def http_unknown(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/telegram":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "qp_session=u1; Path=/"},
+                json={"ok": True, "data": {}},
+            )
+        if request.url.path == "/api/user/profile":
+            return httpx.Response(
+                200,
+                json={"ok": True, "data": {"profile": {"score": 100, "checkedInToday": False}}},
+            )
+        return httpx.Response(200, json={"ok": True, "data": {"unexpected": 1}})
+
+    http_u = RetryAsyncClient(timeout=5, max_retries=0)
+    http_u._client = httpx.AsyncClient(transport=httpx.MockTransport(http_unknown))
+    tg_u = FakeTelegramClient(web_app_init_data="init_u")
+    cfg_mini = TelegramServiceConfig(
+        name="这只猫 Emby",
+        handler="zzm",
+        bot_username="zzmeb_bot",
+        options={"mode": "miniapp"},
+    )
+    res_u = await ZzmHandler(
+        tg_u.open_bot_session("zzmeb_bot", 2), cfg_mini, "bbbzddd", http_client=http_u, timeout=2
+    ).run()
+    await http_u.aclose()
+
+    assert res_u.status == CheckinStatus.UNKNOWN
+
+
+async def test_zzm_bot_only_mode_enriches_via_myinfo_and_degrades_gracefully() -> None:
+    """mode=bot 重复签到弹窗无余额 -> 自动通过 /myinfo 补全余额、到期与异常状态；补查超时静默降级"""
+    abnormal_myinfo = ZZM_MYINFO_NORMAL.replace("正常 / LV1", "已冻结 / LV1")
+
+    def on_send_ok(client: FakeTelegramClient, text: str, _sent_id: int) -> None:
+        if text == "/start":
+            client.push_bot_message(text=ZZM_PANEL_TEXT, buttons=_zzm_panel_buttons())
+        elif text == "/myinfo":
+            client.push_bot_message(text=abnormal_myinfo)
+
+    tg_ok = FakeTelegramClient(
+        on_send=on_send_ok,
+        on_click=lambda _c, _m, _d: "⭕ 您今天已经签到过了！",
+    )
+    cfg_bot = TelegramServiceConfig(
+        name="这只猫 Emby",
+        handler="zzm",
+        bot_username="zzmeb_bot",
+        options={"mode": "bot"},
+    )
+    res_ok = await ZzmHandler(
+        tg_ok.open_bot_session("zzmeb_bot", 2), cfg_bot, "bbbzddd", timeout=2
+    ).run()
+    assert res_ok.status == CheckinStatus.ALREADY_SIGNED
+    assert res_ok.total_points == 5199
+    assert res_ok.extra_info == {"到期": "2027-01-12 01:30", "状态": "已冻结 / LV1"}
+
+    # 补查 /myinfo 无回复超时时静默降级，不覆盖主签到结果
+    def on_send_timeout(client: FakeTelegramClient, text: str, _sent_id: int) -> None:
+        if text == "/start":
+            client.push_bot_message(text=ZZM_PANEL_TEXT, buttons=_zzm_panel_buttons())
+        # /myinfo 故意不回复
+
+    tg_to = FakeTelegramClient(
+        on_send=on_send_timeout,
+        on_click=lambda _c, _m, _d: "⭕ 您今天已经签到过了！",
+    )
+    res_to = await ZzmHandler(
+        tg_to.open_bot_session("zzmeb_bot", 1), cfg_bot, "bbbzddd", timeout=1
+    ).run()
+    assert res_to.status == CheckinStatus.ALREADY_SIGNED
+    assert res_to.total_points is None
+    assert tg_to.marked_read_chats == ["zzmeb_bot"]
+
+
+async def test_zzm_shared_http_client_isolates_cookies_across_accounts() -> None:
+    """回归测试：多账号共享同一个 RetryAsyncClient 时，后一个账号登录绝不携带前一个账号的 qp_session"""
+    login_cookies_seen: list[str | None] = []
+    profile_cookies_seen: list[str | None] = []
+
+    def http_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/telegram":
+            login_cookies_seen.append(request.headers.get("cookie"))
+            payload = json.loads(request.content.decode("utf-8"))
+            sess = "ACC1" if payload["initData"] == "init_acc1" else "ACC2"
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": f"qp_session={sess}; Path=/; HttpOnly"},
+                json={"ok": True, "data": {}, "message": "OK"},
+            )
+        if request.url.path == "/api/user/profile":
+            profile_cookies_seen.append(request.headers.get("cookie"))
+            return httpx.Response(
+                200,
+                json={"ok": True, "data": {"profile": {"score": 100, "checkedInToday": True}}},
+            )
+        return httpx.Response(404)
+
+    shared_http = RetryAsyncClient(timeout=5, max_retries=0)
+    shared_http._client = httpx.AsyncClient(transport=httpx.MockTransport(http_handler))
+    cfg = TelegramServiceConfig(
+        name="这只猫 Emby",
+        handler="zzm",
+        bot_username="zzmeb_bot",
+        options={"mode": "miniapp"},
+    )
+
+    tg1 = FakeTelegramClient(web_app_init_data="init_acc1")
+    tg2 = FakeTelegramClient(web_app_init_data="init_acc2")
+
+    res1 = await ZzmHandler(
+        tg1.open_bot_session("zzmeb_bot", 2), cfg, "账号1", http_client=shared_http, timeout=2
+    ).run()
+    res2 = await ZzmHandler(
+        tg2.open_bot_session("zzmeb_bot", 2), cfg, "账号2", http_client=shared_http, timeout=2
+    ).run()
+
+    remaining_cookies = dict(shared_http._client.cookies)
+    await shared_http.aclose()
+
+    assert res1.status == CheckinStatus.ALREADY_SIGNED
+    assert res2.status == CheckinStatus.ALREADY_SIGNED
+    # 两次登录都绝不能带上残留 Cookie
+    assert login_cookies_seen == [None, None]
+    assert profile_cookies_seen == ["qp_session=ACC1", "qp_session=ACC2"]
+    assert remaining_cookies == {}
+    # 纯 miniapp 模式下绝不向 Bot 发 /myinfo，也不强行标已读
+    assert "/myinfo" not in tg1.sent_texts
+    assert tg1.marked_read_chats == []
+    assert tg2.marked_read_chats == []
+
+    # 3. GET /api/user/profile 返回 HTTP 200 + ok=false 带业务 message -> 精确判 FAILED 并保留文案
+    def http_profile_biz_fail(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/telegram":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "qp_session=pfail; Path=/"},
+                json={"ok": True, "data": {}},
+            )
+        return httpx.Response(200, json={"ok": False, "message": "账号未开通或已封禁"})
+
+    http_pf = RetryAsyncClient(timeout=5, max_retries=0)
+    http_pf._client = httpx.AsyncClient(transport=httpx.MockTransport(http_profile_biz_fail))
+    tg_pf = FakeTelegramClient(web_app_init_data="init_pf")
+    res_pf = await ZzmHandler(
+        tg_pf.open_bot_session("zzmeb_bot", 2), cfg, "账号3", http_client=http_pf, timeout=2
+    ).run()
+    await http_pf.aclose()
+    assert res_pf.status == CheckinStatus.FAILED
+    assert res_pf.error == "账号未开通或已封禁"
+
+
+async def test_zzm_failed_priority_unrecognized_challenge_and_channel_exception_isolation() -> None:
+    """回归测试：失败优先于余额文案、未识别新题型返回 UNKNOWN、单通道异常不阻断另一通道"""
+    cfg_bot = TelegramServiceConfig(
+        name="这只猫 Emby",
+        handler="zzm",
+        bot_username="zzmeb_bot",
+        options={"mode": "bot"},
+    )
+
+    # 1. 失败文案同时出现“当前持有 500 猫币” -> 必须判 FAILED，绝不假成功
+    tg_fail = FakeTelegramClient(
+        on_send=lambda c, t, _sid: c.push_bot_message(text=ZZM_PANEL_TEXT, buttons=_zzm_panel_buttons()) if t == "/start" else None,
+        on_click=lambda _c, _m, _d: "❌ 签到失败，您当前持有 500 猫币但账号无权签到",
+    )
+    res_fail = await ZzmHandler(tg_fail.open_bot_session("zzmeb_bot", 2), cfg_bot, "a", timeout=2).run()
+    assert res_fail.status == CheckinStatus.FAILED
+
+    # 2. 无法解析的新题型（含“每题只能选择一次”说明文字）-> 必须判 UNKNOWN 而非误判 FAILED
+    def on_click_weird_challenge(client: FakeTelegramClient, _mid: int, _data: bytes) -> None:
+        client.push_bot_message(
+            text="🧮 签到验证\n\n三加五等于几？\n\n题目 2 分钟有效，每题只能选择一次。",
+            buttons=[[FakeButton("8", b"checkin:w:0"), FakeButton("9", b"checkin:w:1")]],
+        )
+        return None
+
+    tg_weird = FakeTelegramClient(
+        on_send=lambda c, t, _sid: c.push_bot_message(text=ZZM_PANEL_TEXT, buttons=_zzm_panel_buttons()) if t == "/start" else None,
+        on_click=on_click_weird_challenge,
+    )
+    res_weird = await ZzmHandler(tg_weird.open_bot_session("zzmeb_bot", 2), cfg_bot, "a", timeout=2).run()
+    assert res_weird.status == CheckinStatus.UNKNOWN
+
+    # 3. 通道 A 抛意外异常 -> 仍应执行通道 B（Mini App），保留网页 +6 并暴露面板异常
+    def on_send_boom(_client: FakeTelegramClient, _text: str, _sid: int) -> None:
+        raise RuntimeError("模拟 Pyrogram RPC 故障")
+
+    def http_mini_ok(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/telegram":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "qp_session=iso1; Path=/"},
+                json={"ok": True, "data": {}},
+            )
+        if request.url.path == "/api/user/profile":
+            return httpx.Response(
+                200,
+                json={"ok": True, "data": {"profile": {"score": 500, "checkedInToday": False}}},
+            )
+        if request.url.path == "/api/user/checkin":
+            return httpx.Response(
+                200,
+                json={"ok": True, "data": {"awardedNow": True, "reward": 6, "newScore": 506}},
+            )
+        return httpx.Response(404)
+
+    http = RetryAsyncClient(timeout=5, max_retries=0)
+    http._client = httpx.AsyncClient(transport=httpx.MockTransport(http_mini_ok))
+    tg_boom = FakeTelegramClient(on_send=on_send_boom, web_app_init_data="init_iso")
+    cfg_both = TelegramServiceConfig(name="这只猫 Emby", handler="zzm", bot_username="zzmeb_bot")
+
+    res_iso = await ZzmHandler(
+        tg_boom.open_bot_session("zzmeb_bot", 2), cfg_both, "a", http_client=http, timeout=2
+    ).run()
+    await http.aclose()
+
+    assert res_iso.status == CheckinStatus.ERROR
+    assert res_iso.total_points == 506
+    assert res_iso.extra_info["双签"] == "面板异常 / 网页+6"
+    assert "面板签到异常" in (res_iso.error or "")
+
+    # 4. 负数干扰按钮不误匹配正数答案
+    from autosignin.services.telegram.zzm import _find_answer_button
+
+    neg_msg = FakeMessage(
+        id=99,
+        text="2 + 3 = ?",
+        reply_markup=None,
+    )
+    from .conftest import FakeMarkup
+
+    neg_msg.reply_markup = FakeMarkup(
+        [[FakeButton("A. -5", b"a"), FakeButton("B. 15", b"b")]]
+    )
+    assert _find_answer_button(neg_msg, 5) is None
+    neg_msg.reply_markup = FakeMarkup(
+        [[FakeButton("A. -5", b"a"), FakeButton("B. 5", b"b")]]
+    )
+    matched_btn = _find_answer_button(neg_msg, 5)
+    assert matched_btn is not None and matched_btn.text == "B. 5"

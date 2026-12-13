@@ -17,10 +17,16 @@ class FakeUser:
 
 
 @dataclass
+class FakeWebApp:
+    url: str
+
+
+@dataclass
 class FakeButton:
     text: str
     callback_data: Optional[bytes | str] = b"cb"
     url: Optional[str] = None
+    web_app: Optional[FakeWebApp] = None
 
 
 @dataclass
@@ -79,6 +85,7 @@ class FakeTelegramClient:
         self.sent_texts: list[str] = []
         self.clicked_callbacks: list[tuple[int, bytes]] = []
         self.marked_read_chats: list[str | int] = []
+        self.web_app_requests: list[tuple[str, bool]] = []
         self._msg_handlers: list[Callable[..., Any]] = []
         self._edit_handlers: list[Callable[..., Any]] = []
 
@@ -237,6 +244,7 @@ class FakeTelegramClient:
         platform: str = "tdesktop",
         from_bot_menu: bool = True,
     ) -> Optional[str]:
+        self.web_app_requests.append((web_app_url, from_bot_menu))
         return self.web_app_init_data
 
     async def mark_as_read(self, chat: str | int) -> bool:

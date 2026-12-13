@@ -81,6 +81,16 @@ telegram:
           #   auth_mode: "auto"     # auto（默认，优先 /checkin 失败降级 TMA）| bind（仅 /checkin）| tma
           #   enrich_info: true     # 补查连续签到天数与 Emby 账号状态
 
+        # 6. 双签到组合型（Bot 面板算术验证签到 + Mini App 用户中心 API 签到，猫币双倍累加）
+        - name: "这只猫 Emby"
+          handler: "zzm"
+          bot_username: "zzmeb_bot"
+          enabled: true
+          # 可选配置：
+          # options:
+          #   mode: "both"          # both（默认，面板 + 网页双签到）| bot（仅面板）| miniapp（仅网页）
+          #   enrich_info: true     # 在推送中附带到期时间与异常状态信息
+
     # 可按需增加更多 Telegram 账号：
     # - name: "备用账号"
     #   phone: "+8613900139000"

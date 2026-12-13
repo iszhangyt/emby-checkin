@@ -40,7 +40,8 @@ src/autosignin/
     │   ├── zdz.py
     │   ├── peach.py
     │   ├── nebula.py
-    │   └── zpr.py
+    │   ├── zpr.py
+    │   └── zzm.py
     └── http/                    # 独立外部 HTTP/Web 签到服务目录（自动发现）
 ```
 
@@ -53,6 +54,7 @@ src/autosignin/
 | `peach` | Peach Emby | `@peach_emby_bot` | `CaptchaTextFlow` + 可选账号信息补查 | 积分 | 是（固定 4 位字母数字 OCR，可重试 3 次；文档：`doc/peach.md`） |
 | `nebula` | Nebula Emby | `@Nebula_Account_bot` | `MiniAppApiFlow` + 全站开关预检/状态补全 | 牛币 | 否（文档：`doc/nebula.md`） |
 | `zpr` | 纸片人 Emby | `@zpr_emby_bot` | Web API（优先 `/checkin` 令牌 + TMA 双认证） | 纸币 | 否（文档：`doc/zpr.md`） |
+| `zzm` | 这只猫 Emby | `@zzmeb_bot` | 双通道组合（Bot 面板算术验证 + Mini App Cookie API） | 猫币 | 否（文档：`doc/zzm.md`） |
 
 > 注：旧版中的 `shrek` 和 `tanhua` 服务已按要求下线移除；原 `tanhua` 的 GIF/MP4 帧稳定性掩码合成算法与防空串选项匹配能力已分别沉淀至 `providers/media.py` 与 `core/matcher.py`，可供后续动态验证码服务直接复用。
 
