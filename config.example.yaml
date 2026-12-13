@@ -33,11 +33,14 @@ telegram:
       session_name: "account1"
       enabled: true
       services:
-        # 1. 直接按钮签到型（DirectButtonFlow）
+        # 1. 直接按钮签到型（DirectButtonFlow + /myinfo 后置补查）
         - name: "Lily Emby"
           handler: "lily"
           bot_username: "lilyembybot"
           enabled: true
+          # 可选配置：
+          # options:
+          #   enrich_info: true     # 签到/已签到后自动调用 /myinfo 补全金币余额与到期时间
 
         # 2. 静态图验证码 + 按钮选择型（CaptchaButtonFlow）
         - name: "终点站 Emby"
@@ -62,6 +65,16 @@ telegram:
           handler: "nebula"
           bot_username: "Nebula_Account_bot"
           enabled: true
+
+        # 5. Web API 签到型（优先 /checkin 链接令牌登录，失败自动降级 Mini App）
+        - name: "纸片人 Emby"
+          handler: "zpr"
+          bot_username: "zpr_emby_bot"
+          enabled: true
+          # 可选配置：
+          # options:
+          #   auth_mode: "auto"     # auto（默认，优先 /checkin 失败降级 TMA）| bind（仅 /checkin）| tma
+          #   enrich_info: true     # 补查连续签到天数与 Emby 账号状态
 
     # 可按需增加更多 Telegram 账号：
     # - name: "备用账号"

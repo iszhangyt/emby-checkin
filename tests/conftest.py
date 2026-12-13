@@ -20,6 +20,7 @@ class FakeUser:
 class FakeButton:
     text: str
     callback_data: Optional[bytes | str] = b"cb"
+    url: Optional[str] = None
 
 
 @dataclass

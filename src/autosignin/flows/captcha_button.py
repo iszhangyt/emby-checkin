@@ -108,6 +108,7 @@ class CaptchaButtonFlow(BaseTelegramHandler):
                     trigger_btn,
                     wait_callback=True,
                     wait_reply=True,
+                    callback_is_terminal=lambda ans: self.classify_response_text(ans) is not None,
                     timeout=self.timeout,
                 )
                 if outcome.callback_answer:
@@ -199,6 +200,10 @@ class CaptchaButtonFlow(BaseTelegramHandler):
                 target_btn,
                 wait_callback=True,
                 wait_reply=True,
+                callback_is_terminal=lambda ans: (
+                    self.classify_response_text(ans) is not None
+                    or (bool(self.retryable_failed_patterns) and matches_any(ans, self.retryable_failed_patterns))
+                ),
                 timeout=self.timeout,
             )
 

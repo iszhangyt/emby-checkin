@@ -105,6 +105,7 @@ class CaptchaTextFlow(BaseTelegramHandler):
                 button,
                 wait_callback=True,
                 wait_reply=True,
+                callback_is_terminal=lambda ans: self.classify_response_text(ans) is not None,
                 timeout=self.timeout,
             )
 

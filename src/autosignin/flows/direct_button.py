@@ -7,7 +7,7 @@
 """
 from typing import Optional, Sequence
 
-from ..clients.telegram import find_inline_button, get_message_text
+from ..clients.telegram import find_inline_button, get_inline_buttons, get_message_text
 from ..core.matcher import (
     DEFAULT_EARNED_PATTERNS,
     DEFAULT_TOTAL_PATTERNS,
@@ -34,11 +34,12 @@ class DirectButtonFlow(BaseTelegramHandler):
     total_patterns: Sequence[str] = DEFAULT_TOTAL_PATTERNS
 
     async def checkin(self) -> CheckinResult:
-        # 1. 发送命令并等待新回复面板（严格基于 watermark）
+        # 1. 发送命令并等待新回复面板（过滤掉并发到达的无关纯文本系统通知）
         self.logger.info("发送命令: %s -> @%s", self.signin_command, self.bot_username)
         panel_msg = await self.session.send_and_wait_reply(
             self.signin_command,
             timeout=self.timeout,
+            predicate=self._is_panel_or_result_message,
         )
         if panel_msg is None:
             return self.timeout_result(f"发送 {self.signin_command} 后未收到机器人面板回复")
@@ -64,22 +65,25 @@ class DirectButtonFlow(BaseTelegramHandler):
             )
 
         # 4. 点击签到按钮并观测回调弹窗、新消息、编辑与删除
+        # 注意：部分机器人（如 Lily）首次签到成功时会返回通用弹窗 "✔️ Done!" 并同时发新消息，
+        # 因此仅当回调弹窗本身命中已知终态（如已签到/无权/成功）时才提前结束等待。
         self.logger.info("点击签到按钮: %s", getattr(button, "text", self.signin_button))
         outcome = await self.session.click_and_wait_outcome(
             panel_msg,
             button,
             wait_callback=self.wait_callback,
             wait_reply=True,
+            callback_is_terminal=lambda ans: self.classify_response_text(ans, from_callback=True) is not None,
             timeout=self.timeout,
         )
 
-        # 5. 优先处理回调弹窗（如“您今天已经签到过了”、“您无权签到”）
+        # 5. 优先处理命中已知终态的回调弹窗（如“您今天已经签到过了”、“您无权签到”）
         if outcome.callback_answer:
             self.logger.info("收到回调弹窗: %s", outcome.callback_answer)
             cb_result = self.classify_response_text(outcome.callback_answer, from_callback=True)
             if cb_result is not None:
                 return cb_result
-            return self.unknown(outcome.callback_answer, reason="无法识别回调弹窗含义")
+            self.logger.debug("回调弹窗 '%s' 为非终态提示，继续解析新消息/编辑消息", outcome.callback_answer)
 
         # 6. 依次检查新到达消息与被编辑后的原消息
         candidate_texts: list[str] = []
@@ -100,6 +104,9 @@ class DirectButtonFlow(BaseTelegramHandler):
         if candidate_texts:
             return self.unknown(candidate_texts[0])
 
+        if outcome.callback_answer:
+            return self.unknown(outcome.callback_answer, reason="无法识别回调弹窗含义")
+
         if outcome.message_deleted:
             return self.unknown(
                 "",
@@ -107,6 +114,12 @@ class DirectButtonFlow(BaseTelegramHandler):
             )
 
         return self.timeout_result("点击签到按钮后未收到任何响应")
+
+    def _is_panel_or_result_message(self, msg: object) -> bool:
+        """判断回复是否为带按钮面板或已知签到结果，避免被无关系统推送截胡"""
+        if get_inline_buttons(msg):
+            return True
+        return self.classify_response_text(get_message_text(msg)) is not None
 
     def classify_response_text(
         self,

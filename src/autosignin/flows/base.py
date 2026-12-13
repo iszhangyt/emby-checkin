@@ -162,11 +162,29 @@ class BaseTelegramHandler(BaseCheckinHandler, ABC):
     def bot_username(self) -> str:
         return self.service_config.bot_username
 
+    async def post_checkin_enrich(self, result: CheckinResult) -> CheckinResult:
+        """
+        签到成功/已签到后的可选信息补全钩子（默认原样返回）
+
+        子类可覆盖此方法执行低成本只读查询（如 /myinfo），补充 total_points 或 extra_info。
+        钩子内任何异常都会在 run() 中被安全隔离，绝不会影响主签到结果。
+        """
+        return result
+
     async def run(self) -> CheckinResult:
-        """签到前捕获水位线，签到后统一尝试标记已读"""
+        """签到前捕获水位线，签到成功后按需执行信息补全，最后统一标记已读"""
         await self.session.capture_watermark()
         try:
-            return await self.checkin()
+            result = await self.checkin()
+            if result.is_success:
+                try:
+                    result = await self.post_checkin_enrich(result)
+                except Exception as exc:
+                    self.logger.warning(
+                        "签到后置信息补查失败（已静默降级，不影响主签到结果）: %s",
+                        exc,
+                    )
+            return result
         finally:
             if self.mark_read_on_finish:
                 try:

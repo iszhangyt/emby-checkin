@@ -515,6 +515,7 @@ class BotSession:
 
             deadline = time.monotonic() + effective_timeout
             while time.monotonic() < deadline:
+                event.clear()
                 matched = _pick_matched()
                 if matched is not None:
                     self.advance_watermark(int(matched.id))
@@ -532,7 +533,6 @@ class BotSession:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                event.clear()
                 try:
                     await asyncio.wait_for(event.wait(), timeout=min(poll_interval, remaining))
                 except (asyncio.TimeoutError, TimeoutError):
@@ -555,6 +555,7 @@ class BotSession:
         *,
         wait_callback: bool = True,
         wait_reply: bool = True,
+        callback_is_terminal: Optional[Callable[[str], bool]] = None,
         timeout: Optional[int] = None,
         poll_interval: float = 0.5,
         settle_delay: float = 0.8,
@@ -619,8 +620,10 @@ class BotSession:
             )
             if answer:
                 outcome.callback_answer = answer
-                # 机器人已给出明确弹窗提示（如已签到/无权），无需继续空等
-                return outcome
+                # 仅当未指定终态判别函数，或判别函数确认弹窗已给出终态结论时才提前返回；
+                # 若弹窗仅为通用/过渡提示（如 "✔️ Done!"、"🌐查询中..."），继续收集新消息与编辑结果。
+                if callback_is_terminal is None or callback_is_terminal(answer):
+                    return outcome
 
             if not wait_reply:
                 return outcome
