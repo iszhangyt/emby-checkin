@@ -23,56 +23,92 @@ TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 
 
 def render_telegram_html(report: CheckinReport) -> str:
-    """将签到报告安全渲染为 Telegram HTML 格式"""
-    lines = [
-        "<b>📊 自动签到报告</b>",
+    """
+    将签到报告渲染为统一、紧凑、美观的 Telegram HTML 格式
+
+    设计原则：
+    - 按账号/通道分组展示，避免多服务重复账号名；
+    - 仅展示结构化指标（状态、积分变动、当前余额、自定义 extra_info、简明错误原因），
+      不将杂乱的机器人原始文本拼入推送消息（原始响应保留在日志和控制台便于排查）。
+    """
+    finished_at = (report.end_time or report.start_time).strftime("%Y-%m-%d %H:%M")
+    header_lines = [
+        f"<b>📊 自动签到报告</b> · <code>{finished_at}</code>",
         (
-            f"总计: <b>{report.total_count}</b> | "
-            f"✅ {report.success_count} | "
-            f"📝 {report.already_count} | "
+            f"总计 <b>{report.total_count}</b> · "
+            f"✅ {report.success_count} · "
+            f"📝 {report.already_count} · "
             f"❌ {report.failed_count}"
         ),
     ]
 
+    blocks: list[str] = ["\n".join(header_lines)]
+
     if report.results:
-        lines.append("─" * 20)
+        # 按 (channel, account_name) 保序分组
+        groups: dict[tuple[str, str], list[CheckinResult]] = {}
         for item in report.results:
-            lines.append(_render_result_html(item))
+            key = (item.channel, item.account_name)
+            groups.setdefault(key, []).append(item)
+
+        for (channel, account_name), items in groups.items():
+            blocks.append(_render_group_html(channel, account_name, items))
 
     if report.duration_seconds is not None:
-        lines.append(f"⏱️ 耗时: <code>{report.duration_seconds:.1f}s</code>")
+        blocks.append(f"⏱️ 耗时 <code>{report.duration_seconds:.1f}s</code>")
 
-    return "\n\n".join(lines)
+    return "\n\n".join(blocks)
 
 
-def _render_result_html(result: CheckinResult) -> str:
-    """渲染单条结果为安全转义后的 HTML 片段"""
-    service = html.escape(result.service_name)
-    account = html.escape(result.account_name)
+def _render_group_html(
+    channel: str,
+    account_name: str,
+    items: list[CheckinResult],
+) -> str:
+    """渲染单个账号或独立任务分组"""
+    group_icon = "🌐" if channel == "http" else "👤"
+    lines = [f"{group_icon} <b>{html.escape(account_name)}</b>"]
+
+    total = len(items)
+    for idx, result in enumerate(items):
+        is_last = idx == total - 1
+        branch = "└" if is_last else "├"
+        indent = "    " if is_last else "│   "
+
+        service = html.escape(result.service_name)
+        label = html.escape(result.status_label)
+        lines.append(f"{branch} {result.emoji} <b>{service}</b> · {label}")
+
+        detail_line = _build_result_detail_html(result)
+        if detail_line:
+            lines.append(f"{indent}└ {detail_line}")
+
+    return "\n".join(lines)
+
+
+def _build_result_detail_html(result: CheckinResult) -> str:
+    """提炼结构化精炼详情（不拼入机器人原始长文本）"""
+    parts: list[str] = []
     unit = html.escape(result.points_unit)
-    label = html.escape(result.status_label)
-
-    lines = [f"{result.emoji} <b>{service}</b> ({account}) · {label}"]
 
     if result.status == CheckinStatus.SUCCESS:
         if result.points_earned is not None:
-            lines.append(f"   获得{unit}: <code>+{result.points_earned}</code>")
+            parts.append(f"<code>+{result.points_earned}</code> {unit}")
         if result.total_points is not None:
-            lines.append(f"   当前{unit}: <code>{result.total_points}</code>")
-        if result.message:
-            lines.append(f"   {html.escape(truncate_text(result.message, 300))}")
+            parts.append(f"当前 <code>{result.total_points}</code> {unit}")
     elif result.status == CheckinStatus.ALREADY_SIGNED:
         if result.total_points is not None:
-            lines.append(f"   当前{unit}: <code>{result.total_points}</code>")
-        if result.message:
-            lines.append(f"   {html.escape(truncate_text(result.message, 300))}")
+            parts.append(f"当前 <code>{result.total_points}</code> {unit}")
     else:
         if result.error:
-            lines.append(f"   原因: <code>{html.escape(truncate_text(result.error, 300))}</code>")
-        if result.message:
-            lines.append(f"   响应: {html.escape(truncate_text(result.message, 300))}")
+            first_line = result.error.strip().splitlines()[0]
+            parts.append(f"原因: <code>{html.escape(truncate_text(first_line, 100))}</code>")
 
-    return "\n".join(lines)
+    for key, value in result.extra_info.items():
+        if value:
+            parts.append(f"{html.escape(key)}: <code>{html.escape(truncate_text(str(value), 60))}</code>")
+
+    return " ｜ ".join(parts)
 
 
 def split_message_chunks(text: str, max_length: int = TELEGRAM_MAX_MESSAGE_LENGTH) -> list[str]:

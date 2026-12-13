@@ -28,25 +28,57 @@ def test_report_counts_include_no_handler_and_unknown() -> None:
     assert report.failed_count == 3
 
 
-def test_telegram_html_escapes_special_characters() -> None:
+def test_telegram_html_unified_format_hides_raw_message_and_escapes() -> None:
     report = CheckinReport()
     report.add_result(
         CheckinResult(
             status=CheckinStatus.SUCCESS,
             service_name="Svc_<test>&1",
             account_name="user_name_with_underscore",
-            message="获得 *10* 积分 <script>alert(1)</script> & _ok_",
+            message="很长很杂乱的机器人原始回复 <script>alert(1)</script>",
             points_earned=10,
             total_points=200,
+            points_unit="金币",
+            extra_info={"连续签到": "7天 & <VIP>"},
+        )
+    )
+    report.add_result(
+        CheckinResult(
+            status=CheckinStatus.FAILED,
+            service_name="终点站",
+            account_name="user_name_with_underscore",
+            message="机器人原始失败全文不应推送",
+            error="验证失败 <tag>",
+        )
+    )
+    report.add_result(
+        CheckinResult(
+            status=CheckinStatus.SUCCESS,
+            service_name="外部站点",
+            account_name="独立任务",
+            channel="http",
+            message="HTTP raw response",
         )
     )
     report.finalize()
 
     html_output = render_telegram_html(report)
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_output
+    # 1. 不包含机器人原始 message
+    assert "很长很杂乱的机器人原始回复" not in html_output
+    assert "机器人原始失败全文不应推送" not in html_output
+    assert "HTTP raw response" not in html_output
+    # 2. 按账号/通道分组并正确转义特殊字符
+    assert "👤 <b>user_name_with_underscore</b>" in html_output
+    assert "🌐 <b>独立任务</b>" in html_output
     assert "Svc_&lt;test&gt;&amp;1" in html_output
-    assert "user_name_with_underscore" in html_output
+    assert "<code>+10</code> 金币 ｜ 当前 <code>200</code> 金币 ｜ 连续签到: <code>7天 &amp; &lt;VIP&gt;</code>" in html_output
+    assert "原因: <code>验证失败 &lt;tag&gt;</code>" in html_output
     assert "<script>" not in html_output
+
+    # 3. 控制台纯文本报告仍保留原始响应便于排查
+    plain_output = report.to_plain_text()
+    assert "很长很杂乱的机器人原始回复" in plain_output
+    assert "机器人原始失败全文不应推送" in plain_output
 
 
 def test_split_message_chunks_respects_limit() -> None:
@@ -76,13 +108,15 @@ async def test_telegram_bot_notifier_sends_html_and_chunks() -> None:
     http._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
     report = CheckinReport()
-    for i in range(40):
+    for i in range(60):
         report.add_result(
             CheckinResult(
                 status=CheckinStatus.SUCCESS,
-                service_name=f"Service_{i}",
-                account_name="主账号",
-                message="详情内容_" + ("测试" * 60),
+                service_name=f"Service_{i:02d}_LongName",
+                account_name=f"账号_{i // 10}",
+                points_earned=5,
+                total_points=100 + i,
+                extra_info={"备注": "正常签到完成" * 4},
             )
         )
     report.finalize()

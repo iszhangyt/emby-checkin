@@ -45,10 +45,11 @@ class NebulaHandler(MiniAppApiFlow):
 
         balance = _safe_int(info.get("balance"))
         if info.get("has_check_in", False):
-            next_checkin = info.get("next_check_in", "")
+            next_checkin = str(info.get("next_check_in") or "").strip()
             msg = f"今日已签到，下次签到时间: {next_checkin}" if next_checkin else "今日已签到"
+            extra = {"下次签到": next_checkin} if next_checkin else None
             self.logger.info("Nebula 今日已签到，当前牛币: %s", balance)
-            return self.already_signed(message=msg, total_points=balance)
+            return self.already_signed(message=msg, total_points=balance, extra_info=extra)
 
         # 2. 执行签到请求（注意：重复签到时接口业务返回 HTTP 500 JSON，不对此端点做状态码重试）
         self.logger.info("当前牛币余额: %s，正在发起签到...", balance)

@@ -55,6 +55,7 @@ class BaseCheckinHandler(ABC):
         message: str = "",
         points_earned: Optional[int] = None,
         total_points: Optional[int] = None,
+        extra_info: Optional[dict[str, str]] = None,
         error: Optional[str] = None,
     ) -> CheckinResult:
         return CheckinResult(
@@ -66,6 +67,7 @@ class BaseCheckinHandler(ABC):
             points_earned=points_earned,
             total_points=total_points,
             points_unit=self.points_unit,
+            extra_info=dict(extra_info) if extra_info else {},
             error=error,
         )
 
@@ -75,12 +77,14 @@ class BaseCheckinHandler(ABC):
         *,
         points_earned: Optional[int] = None,
         total_points: Optional[int] = None,
+        extra_info: Optional[dict[str, str]] = None,
     ) -> CheckinResult:
         return self.make_result(
             CheckinStatus.SUCCESS,
             message=message,
             points_earned=points_earned,
             total_points=total_points,
+            extra_info=extra_info,
         )
 
     def already_signed(
@@ -88,11 +92,13 @@ class BaseCheckinHandler(ABC):
         message: str = "",
         *,
         total_points: Optional[int] = None,
+        extra_info: Optional[dict[str, str]] = None,
     ) -> CheckinResult:
         return self.make_result(
             CheckinStatus.ALREADY_SIGNED,
             message=message,
             total_points=total_points,
+            extra_info=extra_info,
         )
 
     def failed(self, message: str = "", *, error: Optional[str] = None) -> CheckinResult:

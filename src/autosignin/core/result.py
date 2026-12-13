@@ -64,6 +64,7 @@ class CheckinResult:
     points_earned: Optional[int] = None
     total_points: Optional[int] = None
     points_unit: str = "积分"
+    extra_info: dict[str, str] = field(default_factory=dict)
     error: Optional[str] = None
     timestamp: datetime = field(default_factory=datetime.now)
 
@@ -89,18 +90,27 @@ class CheckinResult:
                 lines.append(f"   获得{self.points_unit}: +{self.points_earned}")
             if self.total_points is not None:
                 lines.append(f"   当前{self.points_unit}: {self.total_points}")
+            for key, value in self.extra_info.items():
+                if value:
+                    lines.append(f"   {key}: {value}")
             if self.message:
-                lines.append(f"   详情: {self.message}")
+                lines.append(f"   原始响应: {self.message}")
         elif self.status == CheckinStatus.ALREADY_SIGNED:
             if self.total_points is not None:
                 lines.append(f"   当前{self.points_unit}: {self.total_points}")
+            for key, value in self.extra_info.items():
+                if value:
+                    lines.append(f"   {key}: {value}")
             if self.message:
-                lines.append(f"   详情: {self.message}")
+                lines.append(f"   原始响应: {self.message}")
         else:
             if self.error:
                 lines.append(f"   原因: {self.error}")
+            for key, value in self.extra_info.items():
+                if value:
+                    lines.append(f"   {key}: {value}")
             if self.message:
-                lines.append(f"   响应: {self.message}")
+                lines.append(f"   原始响应: {self.message}")
 
         return "\n".join(lines)
 

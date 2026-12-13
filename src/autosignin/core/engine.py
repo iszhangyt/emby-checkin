@@ -312,12 +312,31 @@ class CheckinEngine:
 
     @staticmethod
     def _log_result(result: CheckinResult) -> None:
+        raw_preview = " ".join(result.message.split()) if result.message else ""
         if result.is_success:
-            logger.info("签到完成: %s -> %s", result.service_name, result.status_label)
+            if raw_preview:
+                logger.info(
+                    "签到完成: %s -> %s | 原始响应: %s",
+                    result.service_name,
+                    result.status_label,
+                    raw_preview[:200],
+                )
+            else:
+                logger.info("签到完成: %s -> %s", result.service_name, result.status_label)
         else:
-            logger.warning(
-                "签到未成功: %s -> [%s] %s",
-                result.service_name,
-                result.status_label,
-                result.error or result.message,
-            )
+            detail = result.error or ""
+            if raw_preview and raw_preview != detail:
+                logger.warning(
+                    "签到未成功: %s -> [%s] %s | 原始响应: %s",
+                    result.service_name,
+                    result.status_label,
+                    detail,
+                    raw_preview[:200],
+                )
+            else:
+                logger.warning(
+                    "签到未成功: %s -> [%s] %s",
+                    result.service_name,
+                    result.status_label,
+                    detail or raw_preview[:200],
+                )
