@@ -60,29 +60,45 @@ class CheckinEngine:
         discover_plugins()
         report = CheckinReport()
 
-        async with self._http_client_factory(
-            timeout=float(self.config.settings.timeout),
-            max_retries=self.config.settings.http_retries,
-        ) as shared_http:
-            # 1. 执行 Telegram 生态签到任务
-            if self.config.telegram is not None:
-                await self._run_telegram_accounts(
+        # 1 & 2. Telegram 通道与外部 HTTP 通道并行执行（各自持有独立 HTTP 连接池），
+        # 通道内部保持串行；结束后按固定顺序（先 Telegram 后外部 HTTP）合并写入报告。
+        run_tg = self.config.telegram is not None
+        # 若用户明确指定了 --account 过滤，则跳过不归属该账号的外部任务
+        run_ext = not account_filter and bool(self.config.external_services)
+
+        tg_results: list[CheckinResult] = []
+        ext_results: list[CheckinResult] = []
+
+        if run_tg and run_ext:
+            assert self.config.telegram is not None
+            tg_results, ext_results = await asyncio.gather(
+                self._run_telegram_accounts(
                     self.config.telegram,
-                    shared_http=shared_http,
-                    report=report,
                     account_filter=account_filter,
                     service_filter=service_filter,
-                )
-
-            # 2. 执行独立于 Telegram 的外部 HTTP/Web 服务任务
-            # 若用户明确指定了 --account 过滤，则跳过不归属该账号的外部任务
-            if not account_filter and self.config.external_services:
-                await self._run_external_services(
+                ),
+                self._run_external_services(
                     self.config.external_services,
-                    shared_http=shared_http,
-                    report=report,
                     service_filter=service_filter,
-                )
+                ),
+            )
+        elif run_tg:
+            assert self.config.telegram is not None
+            tg_results = await self._run_telegram_accounts(
+                self.config.telegram,
+                account_filter=account_filter,
+                service_filter=service_filter,
+            )
+        elif run_ext:
+            ext_results = await self._run_external_services(
+                self.config.external_services,
+                service_filter=service_filter,
+            )
+
+        for item in tg_results:
+            report.add_result(item)
+        for item in ext_results:
+            report.add_result(item)
 
         report.finalize()
 
@@ -96,11 +112,10 @@ class CheckinEngine:
         self,
         tg_config: TelegramConfig,
         *,
-        shared_http: RetryAsyncClient,
-        report: CheckinReport,
         account_filter: Optional[str],
         service_filter: Optional[str],
-    ) -> None:
+    ) -> list[CheckinResult]:
+        pending: list[tuple[TelegramAccountConfig, list[TelegramServiceConfig]]] = []
         for account in tg_config.accounts:
             if not account.enabled:
                 logger.info("跳过已禁用的 Telegram 账号: %s", account.name)
@@ -116,14 +131,25 @@ class CheckinEngine:
             if not active_services:
                 logger.info("账号 %s 没有匹配且启用的签到服务，跳过登录", account.name)
                 continue
+            pending.append((account, active_services))
 
-            await self._process_single_account(
-                tg_config=tg_config,
-                account=account,
-                services=active_services,
-                shared_http=shared_http,
-                report=report,
-            )
+        if not pending:
+            return []
+
+        results: list[CheckinResult] = []
+        async with self._http_client_factory(
+            timeout=float(self.config.settings.timeout),
+            max_retries=self.config.settings.http_retries,
+        ) as shared_http:
+            for account, active_services in pending:
+                await self._process_single_account(
+                    tg_config=tg_config,
+                    account=account,
+                    services=active_services,
+                    shared_http=shared_http,
+                    results=results,
+                )
+        return results
 
     async def _process_single_account(
         self,
@@ -132,7 +158,7 @@ class CheckinEngine:
         account: TelegramAccountConfig,
         services: list[TelegramServiceConfig],
         shared_http: RetryAsyncClient,
-        report: CheckinReport,
+        results: list[CheckinResult],
     ) -> None:
         """处理单个 Telegram 账号：异常完全隔离，退出即释放客户端连接"""
         logger.info("开始处理 Telegram 账号: %s", account.name)
@@ -153,14 +179,14 @@ class CheckinEngine:
                         service=srv,
                         shared_http=shared_http,
                     )
-                    report.add_result(result)
+                    results.append(result)
 
                     is_last = idx == len(services) - 1
                     if not is_last and self.config.settings.interval > 0:
                         await asyncio.sleep(self.config.settings.interval)
         except Exception as exc:
             logger.exception("Telegram 账号 '%s' 启动或运行异常，已隔离并继续后续任务", account.name)
-            report.add_result(
+            results.append(
                 CheckinResult(
                     status=CheckinStatus.ERROR,
                     service_name="账号连接",
@@ -227,22 +253,29 @@ class CheckinEngine:
         self,
         services: list[ExternalServiceConfig],
         *,
-        shared_http: RetryAsyncClient,
-        report: CheckinReport,
         service_filter: Optional[str],
-    ) -> None:
+    ) -> list[CheckinResult]:
         active = [
             srv
             for srv in services
             if srv.enabled and self._match_service_filter(srv.name, srv.handler, service_filter)
         ]
-        for idx, service in enumerate(active):
-            result = await self._execute_http_service(service=service, shared_http=shared_http)
-            report.add_result(result)
+        if not active:
+            return []
 
-            is_last = idx == len(active) - 1
-            if not is_last and self.config.settings.interval > 0:
-                await asyncio.sleep(self.config.settings.interval)
+        results: list[CheckinResult] = []
+        async with self._http_client_factory(
+            timeout=float(self.config.settings.timeout),
+            max_retries=self.config.settings.http_retries,
+        ) as shared_http:
+            for idx, service in enumerate(active):
+                result = await self._execute_http_service(service=service, shared_http=shared_http)
+                results.append(result)
+
+                is_last = idx == len(active) - 1
+                if not is_last and self.config.settings.interval > 0:
+                    await asyncio.sleep(self.config.settings.interval)
+        return results
 
     async def _execute_http_service(
         self,

@@ -133,14 +133,14 @@ telegram:
 
 # 独立外部 HTTP/Web 签到服务（不依赖 Telegram 账号，与 TG 任务共享引擎与推送）
 external_services: []
-# 示例（在 src/autosignin/services/http/ 下新增对应 BaseHttpHandler 后即可启用）：
+# Lanerc 外部 HTTP 签到示例（每日 3 次、每次 5 金币、间隔 40 秒）：
 # external_services:
-#   - name: "示例站点签到"
-#     handler: "demo_site"
+#   - name: "Lanerc"
+#     handler: "lanerc"
 #     enabled: true
 #     options:
-#       url: "https://example.com/api/checkin"
-#       token: "your-token"
+#       baseurl: "https://api777.jngaoke.cn"
+#       authorization: "your-jwt-token"
 
 # 多渠道签到结果推送配置
 notifications:
