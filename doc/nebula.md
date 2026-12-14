@@ -12,8 +12,8 @@
 | 所属交互模式 | Telegram Mini App 认证 + HTTP API 型（`MiniAppApiFlow`） |
 | 是否需要 AI | 否（无图形验证码、无 Turnstile/人机挑战） |
 | 积分单位 | `牛币` |
-| 签到重置周期 | **UTC 00:00**（即北京时间 **08:00**），服务端所有时间戳均按 UTC 返回 |
-| 探测日期 | 2026-12-14（重构版前后端已上线；已完成机器人命令、`/start` 面板、`/api/v1/tg/info`、`/api/v1/guest/config` 与重复签到实测；首次签到成功分支待 UTC 00:00 后复验） |
+| 签到重置周期 | **固定次日 UTC 00:00**（即北京时间 **08:00**，非 +24h，已现场实测确认），服务端时间戳按 UTC 返回 |
+| 探测日期 | 2026-12-14（重构版前后端全链路实测闭环：机器人命令、`/start` 面板、未签到与已签到 `/api/v1/tg/info`、`/api/v1/guest/config`、首次签到成功、签到后余额实时回查与重复签到均已现场验证） |
 
 ---
 
@@ -30,7 +30,8 @@
 > **关键行为特征**：
 > 1. 机器人本身仅提供 Mini App 入口，所有账号信息查询、每日签到、续费与 Emby 管理全部在 Mini App（Nebula Dashboard 重构版）中通过 REST API 完成；
 > 2. 经实测，无需向机器人发送 `/start`，直接调用 `RequestWebView(url="https://web.nebula-media.org", from_bot_menu=True)` 即可获取有效的 `tgWebAppData` 作为请求头 `X-InitData` 鉴权；
-> 3. 后端返回的 `next_check_in`、`expire_time`、`last_play_history.play_time` 均为 **UTC 时间**（ISO 8601 带 `Z` 后缀；前端 `ec()` 对无时区字符串同样按 `Date.UTC` 解析），展示给用户前需转换为本地时区。
+> 3. 经实测确认，签到成功后 `@Nebula_Account_bot` **不会**主动向 Telegram 私聊推送通知消息，因此处理器保持 `mark_read_on_finish = False` 即可；
+> 4. 后端返回的 `next_check_in`、`expire_time`、`last_play_history.play_time` 均为 **UTC 时间**（Go 后端未签到时 `next_check_in` 会返回带 8~9 位小数秒的 RFC3339Nano 当前服务器时间如 `2026-12-14T09:44:09.44685272Z`，签到后立刻推进至固定次日 `YYYY-MM-DDT00:00:00Z`），解析时需兼容任意位数小数秒并转为本地时区展示。
 
 ---
 
@@ -89,7 +90,7 @@
    - HTTP 429 → 返回 `FAILED`（触发频率限制）；
    - HTTP 400 / 401 / 403 且含业务 `message`（如 `sign is missing`、未注册提示）→ 返回 `FAILED`；
    - HTTP 200 但 `code != 200` 或 `data` 非字典对象 → 返回 `FAILED` / `UNKNOWN`；
-   - 判定已签到（`has_check_in is True`，或 `has_check_in` 缺失且 `next_check_in` 晚于当前 UTC 时间）→ 返回 `ALREADY_SIGNED`，携带余额、本地化下次签到时间、到期/账号状态等 `extra_info`。
+   - 判定已签到（`has_check_in is True`，或 `has_check_in` 缺失且 `next_check_in` 晚于当前 UTC 时间超过 5 秒时钟漂移容差）→ 返回 `ALREADY_SIGNED`，携带余额、本地化下次签到时间、到期/账号状态等 `extra_info`。
 3. **可选预查全站签到开关**（`GET /api/v1/guest/config`，默认开启，可通过 `options.check_guest_config: false` 关闭）：
    - 仅在确定“尚未签到”准备发起 `POST` 前执行；
    - 若明确返回 `enable_checkin == false` → 直接返回 `FAILED`（`站点暂未开放签到`），避免盲发 POST 报错；
@@ -111,31 +112,59 @@
 
 ### 5.1 用户信息查询 `GET /api/v1/tg/info`（来源：2026-12-14 现场实测，已脱敏）
 
-```json
-{
-  "code": 200,
-  "message": "Success",
-  "data": {
-    "telegram_id": "***",
-    "emby_id": "***",
-    "has_emby_account": true,
-    "can_recover_emby": false,
-    "password": "***",
-    "balance": 407,
-    "has_plan": true,
-    "expire_time": "2027-12-15T13:04:36Z",
-    "has_check_in": true,
-    "disabled": false,
-    "next_check_in": "2026-12-14T00:00:00Z",
-    "is_admin": false,
-    "is_vip": false,
-    "last_play_history": {
-      "title": "***",
-      "play_time": "2026-12-02T00:50:24Z"
+- **未签到窗口样本（2026-12-14 17:44+08:00 实测，注意 `next_check_in` 为 Go RFC3339Nano 当前服务器 UTC 时间）**：
+  ```json
+  {
+    "code": 200,
+    "message": "Success",
+    "data": {
+      "telegram_id": "***",
+      "emby_id": "***",
+      "has_emby_account": true,
+      "can_recover_emby": false,
+      "password": "***",
+      "balance": 407,
+      "has_plan": true,
+      "expire_time": "2027-12-15T13:04:36Z",
+      "has_check_in": false,
+      "disabled": false,
+      "next_check_in": "2026-12-14T09:44:09.44685272Z",
+      "is_admin": false,
+      "is_vip": false,
+      "last_play_history": {
+        "title": "***",
+        "play_time": "2026-12-02T00:50:24Z"
+      }
     }
   }
-}
-```
+  ```
+
+- **签到后立刻回查 / 已签到状态样本（`balance` 秒级同步 `407 -> 409`，`next_check_in` 推进至固定次日 UTC `00:00:00Z`）**：
+  ```json
+  {
+    "code": 200,
+    "message": "Success",
+    "data": {
+      "telegram_id": "***",
+      "emby_id": "***",
+      "has_emby_account": true,
+      "can_recover_emby": false,
+      "password": "***",
+      "balance": 409,
+      "has_plan": true,
+      "expire_time": "2027-12-15T13:04:36Z",
+      "has_check_in": true,
+      "disabled": false,
+      "next_check_in": "2026-12-15T00:00:00Z",
+      "is_admin": false,
+      "is_vip": false,
+      "last_play_history": {
+        "title": "***",
+        "play_time": "2026-12-02T00:50:24Z"
+      }
+    }
+  }
+  ```
 
 ### 5.2 全站配置查询 `GET /api/v1/guest/config`（来源：2026-12-14 现场实测，已脱敏）
 
@@ -164,19 +193,20 @@
 }
 ```
 
-### 5.3 首次签到成功 `POST /api/v1/tg/checkin`（来源：前端源码 `index.*.js` + 历史协议，`【待 UTC 00:00 / 北京时间 08:00 后首次签到现场复验】`）
+### 5.3 首次签到成功 `POST /api/v1/tg/checkin`（来源：2026-12-14 17:44+08:00 现场实测确认，HTTP 200）
 
 ```json
 {
   "code": 200,
   "message": "Success",
   "data": {
-    "coin": 5
+    "coin": 2
   }
 }
 ```
 
-- 前端成功提示语（源码确认）：`今日份的奖励已到帐: ${e.data.coin}牛币。`，随后自动刷新 `/api/v1/tg/info`。
+- **实测要点**：返回体仅含 `data.coin`（不返回最新 `balance` 与 `next_check_in`）；紧接调用 `GET /api/v1/tg/info` 余额实时由 `407` 变为 `409`、`next_check_in` 同步变为 `"2026-12-15T00:00:00Z"`，且 Bot 私聊无推送消息。
+- **前端成功提示语（源码确认）**：`今日份的奖励已到帐: ${e.data.coin}牛币。`，随后自动刷新 `/api/v1/tg/info`。
 
 ### 5.4 重复签到 `POST /api/v1/tg/checkin`（来源：2026-12-14 现场实测，HTTP 500）
 
@@ -216,7 +246,7 @@
 | `extra_info["到期"]` | 基于 `has_plan`、`has_emby_account`、`can_recover_emby`、`expire_time` 计算 | 正常有效展示本地 `YYYY-MM-DD HH:MM`；无到期时间展示 `永不过期`；过期区分 `已过期(7天内可恢复)` / `已过期` |
 | `extra_info["Emby"]` | 仅当 `!has_plan && !has_emby_account` 时填入 `"尚未启用"` | 正常开通时不赘述 |
 | `extra_info["状态"]` | 仅当 `disabled == true` 时填入 `"已冻结"` | 正常可用时不赘述，异常时醒目告警 |
-| `message` | 精炼中文摘要（如 `签到成功 (+5 牛币)` 或 `今日已签到，下次签到时间: 2026-12-14 08:00`） | 保留给日志与控制台排查，不拼入 Telegram 推送卡片 |
+| `message` | 精炼中文摘要（如 `签到成功 (+2 牛币)` 或 `今日已签到，下次签到时间: 2026-12-15 08:00`） | 保留给日志与控制台排查，不拼入 Telegram 推送卡片 |
 
 - **隐私保护**：绝不将 `telegram_id`、`emby_id`、`password`、`last_play_history.title` 或 `X-InitData` 写入 `extra_info`、通知卡片或常规日志。
 - **可选配置与容错策略**：

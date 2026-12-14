@@ -628,9 +628,23 @@ NEBULA_INFO_REAL_SAMPLE = {
 
 
 async def test_nebula_miniapp_checkin_success_and_refresh_fallback() -> None:
-    from autosignin.services.telegram.nebula import _format_local_datetime
+    from datetime import datetime, timezone
+    from autosignin.services.telegram.nebula import (
+        _format_local_datetime,
+        _is_already_checked_in,
+        _parse_utc_datetime,
+    )
 
-    # 1. 标准成功：预查未签 -> guest/config 开放 -> POST 签到成功 -> 刷新余额、下次签到与到期时间
+    # 0. 验证 Go RFC3339Nano 8~9 位小数时间兼容（Python 3.10+）与时钟漂移容差
+    nano_dt = _parse_utc_datetime("2026-12-14T09:44:09.44685272Z")
+    assert nano_dt == datetime(2026, 12, 14, 9, 44, 9, 446852, tzinfo=timezone.utc)
+    # 缺失 has_check_in 时，若 next_check_in 仅比本地快 2 秒（时钟漂移），不得误判为已签到
+    assert not _is_already_checked_in(
+        {"next_check_in": "2026-12-14T09:44:09.44685272Z"},
+        now_utc=datetime(2026, 12, 14, 9, 44, 7, tzinfo=timezone.utc),
+    )
+
+    # 1. 标准成功（使用 2026-12-14 现网实测未签到 -> 签到成功 -> 回查同步脱敏样本）
     info_calls = 0
 
     def http_handler(request: httpx.Request) -> httpx.Response:
@@ -651,7 +665,7 @@ async def test_nebula_miniapp_checkin_success_and_refresh_fallback() -> None:
                             **NEBULA_INFO_REAL_SAMPLE,
                             "has_check_in": False,
                             "balance": 407,
-                            "next_check_in": "2026-12-14T00:00:00Z",
+                            "next_check_in": "2026-12-14T09:44:09.44685272Z",
                         },
                     },
                 )
@@ -663,13 +677,13 @@ async def test_nebula_miniapp_checkin_success_and_refresh_fallback() -> None:
                     "data": {
                         **NEBULA_INFO_REAL_SAMPLE,
                         "has_check_in": True,
-                        "balance": 412,
+                        "balance": 409,
                         "next_check_in": "2026-12-15T00:00:00Z",
                     },
                 },
             )
         if request.url.path == "/api/v1/tg/checkin":
-            return httpx.Response(200, json={"code": 200, "message": "Success", "data": {"coin": 5}})
+            return httpx.Response(200, json={"code": 200, "message": "Success", "data": {"coin": 2}})
         return httpx.Response(404)
 
     http = RetryAsyncClient(timeout=5, max_retries=0)
@@ -687,8 +701,8 @@ async def test_nebula_miniapp_checkin_success_and_refresh_fallback() -> None:
     await http.aclose()
 
     assert result.status == CheckinStatus.SUCCESS
-    assert result.points_earned == 5
-    assert result.total_points == 412
+    assert result.points_earned == 2
+    assert result.total_points == 409
     assert result.points_unit == "牛币"
     assert result.extra_info["下次签到"] == _format_local_datetime("2026-12-15T00:00:00Z")
     assert result.extra_info["到期"] == _format_local_datetime("2027-12-15T13:04:36Z")
@@ -923,7 +937,7 @@ async def test_nebula_failed_checkin_recheck_guest_config_and_edge_cases() -> No
     assert res_already.status == CheckinStatus.ALREADY_SIGNED
     assert res_already.total_points == 407
 
-    # 4. 签到返回 200 但缺 coin -> 返回 UNKNOWN 绝不假成功
+    # 4. 签到返回 200 但缺 coin / 负 coin / 非预期 code+Success -> 均返回 UNKNOWN 绝不假成功
     def http_unknown(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v1/guest/config":
             return httpx.Response(200, json={"code": 200, "data": {"enable_checkin": "true"}})
@@ -939,6 +953,79 @@ async def test_nebula_failed_checkin_recheck_guest_config_and_edge_cases() -> No
     await http_u.aclose()
     assert res_unknown.status == CheckinStatus.UNKNOWN
     assert not res_unknown.is_success
+
+    # 4b. /tg/info 返回非预期 code 且带通用 Success 文案与敏感字段 -> 必须返回 UNKNOWN 且彻底脱敏
+    def http_info_weird_code(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "message": "Success",
+                "data": {
+                    "telegram_id": 123456789,
+                    "emby_id": "secret_emby_id",
+                    "password": "SuperSecretPassword",
+                },
+            },
+        )
+
+    http_redact = RetryAsyncClient(timeout=5, max_retries=0)
+    http_redact._client = httpx.AsyncClient(transport=httpx.MockTransport(http_info_weird_code))
+    res_redact = await NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg, "主账号", http_client=http_redact, timeout=2
+    ).run()
+    await http_redact.aclose()
+    assert res_redact.status == CheckinStatus.UNKNOWN
+    assert "SuperSecretPassword" not in res_redact.message
+    assert "secret_emby_id" not in res_redact.message
+    assert "123456789" not in res_redact.message
+
+    # 4c. 仅配置 options.api_base（含误拼 /api/v1）时自动去重并同步 web_app_url，且 guest/config 503 不重试
+    guest_calls = 0
+
+    def http_custom_base(request: httpx.Request) -> httpx.Response:
+        nonlocal guest_calls
+        assert str(request.url).startswith("https://mirror.nebula-media.org/api/v1/")
+        assert request.headers["Origin"] == "https://mirror.nebula-media.org"
+        if request.url.path == "/api/v1/guest/config":
+            guest_calls += 1
+            return httpx.Response(503)
+        if request.url.path == "/api/v1/tg/info":
+            return httpx.Response(200, json={"code": 200, "data": {"has_check_in": False, "balance": 10}})
+        if request.url.path == "/api/v1/tg/checkin":
+            return httpx.Response(200, json={"code": 200, "message": "Success", "data": {"coin": -1}})
+        return httpx.Response(404)
+
+    http_cb = RetryAsyncClient(timeout=5, max_retries=2, backoff_base=0.01)
+    http_cb._client = httpx.AsyncClient(transport=httpx.MockTransport(http_custom_base))
+    cfg_custom = TelegramServiceConfig(
+        name="Nebula",
+        handler="nebula",
+        bot_username="Nebula_Account_bot",
+        options={"api_base": "https://mirror.nebula-media.org/api/v1/"},
+    )
+    handler_cb = NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg_custom, "主账号", http_client=http_cb, timeout=2
+    )
+    assert handler_cb.api_base == "https://mirror.nebula-media.org"
+    assert handler_cb.web_app_url == "https://mirror.nebula-media.org"
+    res_neg_coin = await handler_cb.run()
+    await http_cb.aclose()
+    assert guest_calls == 1
+    assert res_neg_coin.status == CheckinStatus.UNKNOWN
+
+    # 4d. 仅配置带子路径的 options.web_app_url 时，api_base 自动提取纯 origin，不拼出子路径 404
+    cfg_subpath = TelegramServiceConfig(
+        name="Nebula",
+        handler="nebula",
+        bot_username="Nebula_Account_bot",
+        options={"web_app_url": "https://mirror.nebula-media.org/dashboard/"},
+    )
+    handler_sub = NebulaHandler(
+        tg.open_bot_session("Nebula_Account_bot", 2), cfg_subpath, "主账号", timeout=2
+    )
+    assert handler_sub.web_app_url == "https://mirror.nebula-media.org/dashboard"
+    assert handler_sub.api_base == "https://mirror.nebula-media.org"
 
     # 5. HTTP 400 sign is missing、HTTP 429 频率限制、请求超时 TIMEOUT、initData 缺失 ERROR
     http_400 = RetryAsyncClient(timeout=5, max_retries=0)
