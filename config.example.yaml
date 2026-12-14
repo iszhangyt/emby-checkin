@@ -91,6 +91,26 @@ telegram:
           #   mode: "both"          # both（默认，面板 + 网页双签到）| bot（仅面板）| miniapp（仅网页）
           #   enrich_info: true     # 在推送中附带到期时间与异常状态信息
 
+        # 7. Telegram Mini App + Cloudflare Turnstile v2 人机验证型（MiniAppApiFlow）
+        - name: "結束バンド Emby"
+          handler: "bocchi"
+          bot_username: "Bocchi_the_Roc_bot"
+          enabled: true
+          # 站点签到启用嵌入式 Cloudflare Turnstile v2，配合 ZFC-Digital/cf-clearance-scraper 求解：
+          # options:
+          #   check_site_config: true                      # 签到前预查站点 signInEnabled 开关
+          #   enrich_info: true                            # 补查 STARRY 余额、会员等级与 Emby 到期时间
+          #   cf_clearance_scraper: "http://127.0.0.1:3000" # 简写地址，或使用下方完整字典配置：
+          #   # cf_clearance_scraper:
+          #   #   url: "http://127.0.0.1:3000"
+          #   #   auth_token: ""                           # 可选：服务端配置了 authToken 环境变量时填写
+          #   #   timeout: 70                              # 可选：单次求解超时秒数（默认 70）
+          #   #   proxy:                                   # 可选：透传给 cf-clearance-scraper 的代理
+          #   #     host: "127.0.0.1"
+          #   #     port: 7890
+          #   #     username: ""
+          #   #     password: ""
+
     # 可按需增加更多 Telegram 账号：
     # - name: "备用账号"
     #   phone: "+8613900139000"

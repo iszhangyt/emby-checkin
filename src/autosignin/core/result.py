@@ -61,8 +61,8 @@ class CheckinResult:
     account_name: str
     channel: str = "telegram"
     message: str = ""
-    points_earned: Optional[int] = None
-    total_points: Optional[int] = None
+    points_earned: Optional[int | float] = None
+    total_points: Optional[int | float] = None
     points_unit: str = "积分"
     extra_info: dict[str, str] = field(default_factory=dict)
     error: Optional[str] = None

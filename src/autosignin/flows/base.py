@@ -53,8 +53,8 @@ class BaseCheckinHandler(ABC):
         status: CheckinStatus,
         *,
         message: str = "",
-        points_earned: Optional[int] = None,
-        total_points: Optional[int] = None,
+        points_earned: Optional[int | float] = None,
+        total_points: Optional[int | float] = None,
         extra_info: Optional[dict[str, str]] = None,
         error: Optional[str] = None,
     ) -> CheckinResult:
@@ -75,8 +75,8 @@ class BaseCheckinHandler(ABC):
         self,
         message: str = "",
         *,
-        points_earned: Optional[int] = None,
-        total_points: Optional[int] = None,
+        points_earned: Optional[int | float] = None,
+        total_points: Optional[int | float] = None,
         extra_info: Optional[dict[str, str]] = None,
     ) -> CheckinResult:
         return self.make_result(
@@ -91,7 +91,7 @@ class BaseCheckinHandler(ABC):
         self,
         message: str = "",
         *,
-        total_points: Optional[int] = None,
+        total_points: Optional[int | float] = None,
         extra_info: Optional[dict[str, str]] = None,
     ) -> CheckinResult:
         return self.make_result(
