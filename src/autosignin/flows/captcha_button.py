@@ -22,6 +22,7 @@ from ..core.matcher import (
     matches_any,
 )
 from ..core.result import CheckinResult
+from ..core.utils import safe_int
 from ..providers.media import synthesize_animation_frames
 from .base import BaseTelegramHandler
 
@@ -51,11 +52,10 @@ class CaptchaButtonFlow(BaseTelegramHandler):
     total_patterns: Sequence[str] = DEFAULT_TOTAL_PATTERNS
 
     def _effective_max_retries(self) -> int:
-        raw = self.options.get("max_retries", self.max_retries)
-        try:
-            return max(1, int(raw))
-        except (TypeError, ValueError):
+        parsed = safe_int(self.options.get("max_retries"))
+        if parsed is None:
             return max(1, self.max_retries)
+        return max(1, parsed)
 
     async def checkin(self) -> CheckinResult:
         if self.vision is None:

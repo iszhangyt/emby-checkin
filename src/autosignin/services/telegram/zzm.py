@@ -34,7 +34,6 @@ from dataclasses import dataclass
 import operator
 import re
 from typing import Any, Optional, Sequence
-from urllib.parse import urlparse
 
 import httpx
 
@@ -51,6 +50,7 @@ from ...core.matcher import (
 )
 from ...core.registry import register_service
 from ...core.result import CheckinResult, CheckinStatus
+from ...core.utils import extract_origin, is_valid_http_url, parse_bool, safe_int
 from ...flows.base import BaseTelegramHandler
 
 # 支持的安全二元算术运算符（仅用于本地计算 Bot 下发的纯文本算术题）
@@ -169,13 +169,13 @@ class ZzmHandler(BaseTelegramHandler):
         self.api_base = self.default_api_base
 
         custom_web_app = str(self.options.get("web_app_url") or "").strip().rstrip("/")
-        if _is_valid_http_url(custom_web_app):
+        if is_valid_http_url(custom_web_app):
             self.web_app_url = custom_web_app
-            self.api_base = _extract_origin(custom_web_app) or self.default_api_base
+            self.api_base = extract_origin(custom_web_app) or self.default_api_base
             self._has_custom_web_app_url = True
 
         custom_api_base = str(self.options.get("api_base") or "").strip().rstrip("/")
-        if _is_valid_http_url(custom_api_base):
+        if is_valid_http_url(custom_api_base):
             self.api_base = custom_api_base
             self._has_custom_api_base = True
 
@@ -197,7 +197,7 @@ class ZzmHandler(BaseTelegramHandler):
         mode = _parse_mode(raw_mode)
         if str(raw_mode or "both").strip().lower() not in ("both", "bot", "miniapp"):
             self.logger.warning("未知 ZZM 签到模式 mode=%r，回退为 both", raw_mode)
-        enrich_info = _parse_bool(self.options.get("enrich_info", True), default=True)
+        enrich_info = parse_bool(self.options.get("enrich_info", True), default=True)
 
         bot_outcome: Optional[_ChannelOutcome] = None
         mini_outcome: Optional[_ChannelOutcome] = None
@@ -460,7 +460,7 @@ class ZzmHandler(BaseTelegramHandler):
 
         api_base = self.api_base
         if not self._has_custom_api_base:
-            origin = _extract_origin(web_app_url)
+            origin = extract_origin(web_app_url)
             if origin:
                 api_base = origin
 
@@ -469,11 +469,11 @@ class ZzmHandler(BaseTelegramHandler):
     async def _run_miniapp_checkin(self) -> _ChannelOutcome:
         web_app_url, api_base = self._resolve_miniapp_endpoints()
         # 清理共享 HTTP 客户端中该域名可能残留的旧会话 Cookie，防止多账号串 Cookie
-        _clear_domain_cookies(self.http, api_base)
+        self.http.clear_domain_cookies(api_base)
         try:
             return await self._run_miniapp_checkin_isolated(web_app_url, api_base)
         finally:
-            _clear_domain_cookies(self.http, api_base)
+            self.http.clear_domain_cookies(api_base)
 
     async def _run_miniapp_checkin_isolated(self, web_app_url: str, api_base: str) -> _ChannelOutcome:
         self.logger.info("正在获取 ZZM Mini App 认证数据: @%s", self.bot_username)
@@ -611,7 +611,7 @@ class ZzmHandler(BaseTelegramHandler):
             )
 
         self._miniapp_profile = profile
-        profile_score = _safe_int(profile.get("score"))
+        profile_score = safe_int(profile.get("score"))
         if profile.get("checkedInToday") is True:
             self.logger.info("ZZM 网页用户中心今日已签到，当前猫币: %s", profile_score)
             return _ChannelOutcome(
@@ -693,12 +693,12 @@ class ZzmHandler(BaseTelegramHandler):
                 error="Mini App 签到响应缺少 awardedNow 状态字段",
             )
 
-        new_score = _safe_int(data.get("newScore"))
+        new_score = safe_int(data.get("newScore"))
         if new_score is None:
             new_score = profile_score
 
         if data["awardedNow"]:
-            reward = _safe_int(data.get("reward"))
+            reward = safe_int(data.get("reward"))
             self.logger.info("ZZM 网页签到成功! 获得=%s 猫币, 当前持有=%s 猫币", reward, new_score)
             fallback_msg = f"网页签到成功 (+{reward} 猫币)" if reward is not None else "网页签到成功"
             return _ChannelOutcome(
@@ -866,7 +866,7 @@ class ZzmHandler(BaseTelegramHandler):
         if mode == "miniapp":
             return result
 
-        enrich_info = _parse_bool(self.options.get("enrich_info", True), default=True)
+        enrich_info = parse_bool(self.options.get("enrich_info", True), default=True)
         need_balance = result.total_points is None
         need_expire = enrich_info and ("到期" not in result.extra_info) and (self._miniapp_profile is None)
 
@@ -1012,7 +1012,7 @@ def _extract_web_app_url(message: Any) -> Optional[str]:
         url = getattr(web_app, "url", None) if web_app is not None else None
         if isinstance(url, str):
             cleaned = url.strip().rstrip("/")
-            if _is_valid_http_url(cleaned):
+            if is_valid_http_url(cleaned):
                 return cleaned
     return None
 
@@ -1060,32 +1060,6 @@ def _extract_response_cookies(response: Any) -> dict[str, str]:
                 cookies[name] = value
 
     return cookies
-
-
-def _clear_domain_cookies(http_client: Any, api_base: str) -> None:
-    """定向清理共享 httpx.AsyncClient 中属于目标域名的 Cookie，防止多账号串号"""
-    inner = getattr(http_client, "_client", None)
-    jar = getattr(inner, "cookies", None)
-    if jar is None:
-        return
-    host = (urlparse(api_base).hostname or "").lower()
-    if not host:
-        return
-
-    cookie_jar = getattr(jar, "jar", None)
-    if cookie_jar is not None:
-        to_remove = []
-        for cookie in list(cookie_jar):
-            c_domain = (getattr(cookie, "domain", "") or "").lstrip(".").lower()
-            if c_domain == host or (c_domain and host.endswith(f".{c_domain}")):
-                to_remove.append((cookie.domain, cookie.path, cookie.name))
-        for domain, path, name in to_remove:
-            try:
-                cookie_jar.clear(domain=domain, path=path, name=name)
-            except KeyError:
-                pass
-    elif hasattr(jar, "clear"):
-        jar.clear()
 
 
 def _status_verb(status: CheckinStatus) -> str:
@@ -1154,41 +1128,6 @@ def _parse_mode(value: Any) -> str:
     if normalized in ("both", "bot", "miniapp"):
         return normalized
     return "both"
-
-
-def _parse_bool(value: Any, *, default: bool = True) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in ("true", "1", "yes", "on"):
-            return True
-        if lowered in ("false", "0", "no", "off"):
-            return False
-    return default
-
-
-def _is_valid_http_url(url: str) -> bool:
-    if not url:
-        return False
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-
-
-def _extract_origin(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme and parsed.netloc:
-        return f"{parsed.scheme}://{parsed.netloc}"
-    return ""
-
-
-def _safe_int(value: Any) -> Optional[int]:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _first_line_or_compact(text: str) -> str:

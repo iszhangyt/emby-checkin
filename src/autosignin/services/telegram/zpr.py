@@ -23,6 +23,7 @@ import httpx
 from ...clients.telegram import get_inline_buttons
 from ...core.registry import register_service
 from ...core.result import CheckinResult
+from ...core.utils import extract_origin, is_valid_http_url, parse_bool, safe_int
 from ...flows.base import BaseTelegramHandler
 
 # 官方错误码到中文提示映射（来源：前端控制台错误码表）
@@ -72,12 +73,12 @@ class ZprHandler(BaseTelegramHandler):
         self._latest_ap_balance: Optional[int] = None
 
         custom_api_base = str(self.options.get("api_base") or "").strip().rstrip("/")
-        if custom_api_base:
-            parsed = urlparse(custom_api_base)
-            if parsed.scheme in ("http", "https") and parsed.netloc:
-                self.api_base = custom_api_base
-                self.site_origin = f"{parsed.scheme}://{parsed.netloc}"
-                self.web_app_url = f"{self.site_origin}/dashboard"
+        if is_valid_http_url(custom_api_base):
+            self.api_base = custom_api_base
+            origin = extract_origin(custom_api_base)
+            if origin:
+                self.site_origin = origin
+                self.web_app_url = f"{origin}/dashboard"
 
     async def run(self) -> CheckinResult:
         """执行完整生命周期并在结束后清理内存中的临时凭证"""
@@ -177,13 +178,13 @@ class ZprHandler(BaseTelegramHandler):
         ):
             return self.unknown(str(payload), reason="签到接口返回了无法识别的成功结构")
 
-        paper_reward = _safe_int(payload.get("paper_reward"))
-        paper_balance = _safe_int(payload.get("paper_balance"))
-        ap_balance = _safe_int(payload.get("ap_balance"))
-        ap_granted = _safe_int(payload.get("ap_granted"))
+        paper_reward = safe_int(payload.get("paper_reward"))
+        paper_balance = safe_int(payload.get("paper_balance"))
+        ap_balance = safe_int(payload.get("ap_balance"))
+        ap_granted = safe_int(payload.get("ap_granted"))
         if ap_granted is None:
-            ap_granted = _safe_int(payload.get("ap_reward"))
-        streak_days = _safe_int(payload.get("streak_days"))
+            ap_granted = safe_int(payload.get("ap_reward"))
+        streak_days = safe_int(payload.get("streak_days"))
         streak_rewards = payload.get("streak_rewards")
         ap_reason = str(payload.get("ap_reason") or "").strip()
 
@@ -235,21 +236,21 @@ class ZprHandler(BaseTelegramHandler):
             if wallet_resp and wallet_resp[0] == 200 and isinstance(wallet_resp[1], dict):
                 wallet = wallet_resp[1]
                 if result.total_points is None:
-                    result.total_points = _safe_int(wallet.get("paper_balance"))
-                ap_balance = _safe_int(wallet.get("ap_balance"))
+                    result.total_points = safe_int(wallet.get("paper_balance"))
+                ap_balance = safe_int(wallet.get("ap_balance"))
                 if ap_balance is not None:
                     self._latest_ap_balance = ap_balance
                     if "活力值" not in result.extra_info:
                         result.extra_info["活力值"] = _format_ap(ap_balance, self.ap_max)
 
-        if not self.options.get("enrich_info", True):
+        if not parse_bool(self.options.get("enrich_info", True), default=True):
             return result
 
         # 2. 补全连续签到天数
         if "连签" not in result.extra_info:
             streak_resp, _ = await self._api_request("GET", "/economy/check-in/streak-status", token=token)
             if streak_resp and streak_resp[0] == 200 and isinstance(streak_resp[1], dict):
-                streak_days = _safe_int(streak_resp[1].get("streak_days"))
+                streak_days = safe_int(streak_resp[1].get("streak_days"))
                 if streak_days is not None and streak_days > 0:
                     result.extra_info["连签"] = f"{streak_days}天"
 
@@ -453,12 +454,3 @@ def _summarize_emby_status(emby: dict[str, Any], ap_balance: Optional[int]) -> O
     if status and status != "ACTIVE":
         return status
     return None
-
-
-def _safe_int(value: Any) -> Optional[int]:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None

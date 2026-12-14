@@ -16,7 +16,8 @@ src/autosignin/
 │   ├── config.py                # Pydantic v2 强校验配置模型 + 全局/局部 AI 合并
 │   ├── result.py                # CheckinStatus(含 UNKNOWN/NO_HANDLER) / CheckinResult / CheckinReport
 │   ├── matcher.py               # 正则判定、积分提取、防空串安全按钮匹配
-│   ├── http_client.py           # 指数退避重试异步 HTTP 客户端
+│   ├── utils.py                 # 跨模块通用纯函数（parse_bool/safe_int/URL 校验与 Origin 提取）
+│   ├── http_client.py           # 指数退避重试异步 HTTP 客户端（含按域名清理 Cookie）
 │   ├── registry.py              # 服务处理器 & 通知渠道自动扫描注册中心
 │   ├── logging.py               # 日志分级与第三方底层库降噪
 │   └── engine.py                # 统一调度引擎（账号/服务异常隔离 + TG/HTTP 双通道）

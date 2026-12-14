@@ -24,20 +24,8 @@ from ...clients.telegram import get_message_text
 from ...core.matcher import extract_first_int
 from ...core.registry import register_service
 from ...core.result import CheckinResult
+from ...core.utils import parse_bool
 from ...flows.direct_button import DirectButtonFlow
-
-
-def _parse_bool_option(value: Any, default: bool = True) -> bool:
-    """安全解析服务 options 中的布尔配置项"""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in ("false", "0", "no", "off"):
-            return False
-        if normalized in ("true", "1", "yes", "on"):
-            return True
-    return default
 
 
 @register_service("lily", channel="telegram")
@@ -96,7 +84,7 @@ class LilyHandler(DirectButtonFlow):
 
         可通过服务配置 `options.enrich_info: false` 按需关闭。
         """
-        if not _parse_bool_option(self.options.get("enrich_info", True), default=True):
+        if not parse_bool(self.options.get("enrich_info", True), default=True):
             return result
 
         info_timeout = min(self.timeout, 10)

@@ -25,25 +25,12 @@ Peach Emby 签到服务
    - 补查超时或异常静默降级，绝不影响主签到结果，且严禁记录用户名/初始密码等敏感字段。
 """
 import re
-from typing import Any
 
 from ...clients.telegram import find_inline_button, get_message_text
 from ...core.registry import register_service
 from ...core.result import CheckinResult
+from ...core.utils import parse_bool
 from ...flows.captcha_text import CaptchaTextFlow
-
-
-def _parse_bool_option(value: Any, default: bool = False) -> bool:
-    """安全解析服务 options 中的布尔配置项"""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in ("true", "1", "yes", "on"):
-            return True
-        if normalized in ("false", "0", "no", "off"):
-            return False
-    return default
 
 
 @register_service("peach", channel="telegram")
@@ -141,7 +128,7 @@ class PeachHandler(CaptchaTextFlow):
         因该查询需访问 Emby 后端且单步耗时约 13~15 秒，默认关闭；
         可通过服务配置 `options.enrich_info: true` 按需开启。
         """
-        if not _parse_bool_option(self.options.get("enrich_info", False), default=False):
+        if not parse_bool(self.options.get("enrich_info", False), default=False):
             return result
 
         info_timeout = min(self.timeout, 25)

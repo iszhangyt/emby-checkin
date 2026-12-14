@@ -7,6 +7,7 @@
 import asyncio
 import logging
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -48,6 +49,44 @@ class RetryAsyncClient:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+    def clear_domain_cookies(self, url_or_host: str) -> None:
+        """
+        定向清理共享底层连接池中属于指定域名的 Cookie（不影响其他域名的 Cookie）
+
+        用于多账号复用同一 RetryAsyncClient 访问依赖 Cookie 鉴权的站点时，
+        防止账号间串号或残留失效会话。
+
+        Args:
+            url_or_host: 目标完整 URL（如 https://example.com/api）或裸域名（如 example.com）
+        """
+        if self._client is None or not url_or_host:
+            return
+
+        jar = getattr(self._client, "cookies", None)
+        if jar is None:
+            return
+
+        raw = url_or_host.strip()
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return
+
+        cookie_jar = getattr(jar, "jar", None)
+        if cookie_jar is not None:
+            to_remove = []
+            for cookie in list(cookie_jar):
+                c_domain = (getattr(cookie, "domain", "") or "").lstrip(".").lower()
+                if c_domain == host or (c_domain and host.endswith(f".{c_domain}")):
+                    to_remove.append((cookie.domain, cookie.path, cookie.name))
+            for domain, path, name in to_remove:
+                try:
+                    cookie_jar.clear(domain=domain, path=path, name=name)
+                except KeyError:
+                    pass
+        elif hasattr(jar, "clear"):
+            jar.clear()
 
     async def request(
         self,

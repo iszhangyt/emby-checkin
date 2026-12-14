@@ -18,13 +18,13 @@ Nebula Emby（星云）签到服务
 from datetime import datetime, timedelta, timezone
 import re
 from typing import Any, Optional
-from urllib.parse import urlparse
 
 import httpx
 
 from ...core.matcher import truncate_text
 from ...core.registry import register_service
 from ...core.result import CheckinResult
+from ...core.utils import extract_origin, is_valid_http_url, parse_bool, safe_int
 from ...flows.miniapp_api import MiniAppApiFlow
 
 # 匹配无时区后缀的 YYYY-MM-DD HH:MM[:SS] 字符串（对齐官方前端默认按 UTC 解析）
@@ -70,22 +70,22 @@ class NebulaHandler(MiniAppApiFlow):
         super().__init__(*args, **kwargs)
         # 允许通过 options 覆盖基址，便于未来站点迁移域名时免改代码
         custom_web_app = str(self.options.get("web_app_url") or "").strip().rstrip("/")
-        has_custom_web_app = _is_valid_http_url(custom_web_app)
+        has_custom_web_app = is_valid_http_url(custom_web_app)
         if has_custom_web_app:
             self.web_app_url = custom_web_app
-            inferred_api_base = _extract_origin(custom_web_app)
+            inferred_api_base = extract_origin(custom_web_app)
             if inferred_api_base:
                 self.api_base = inferred_api_base
 
         custom_api_base = str(self.options.get("api_base") or "").strip().rstrip("/")
-        if _is_valid_http_url(custom_api_base):
+        if is_valid_http_url(custom_api_base):
             # 兼容用户误将 /api/v1 拼入 api_base，避免与 endpoint 拼出重复路径
             if custom_api_base.endswith("/api/v1"):
                 custom_api_base = custom_api_base[: -len("/api/v1")]
             self.api_base = custom_api_base
             # 若仅覆盖 api_base 未显式指定 web_app_url，同步 Origin 与 RequestWebView 目标地址
             if not has_custom_web_app:
-                inferred_origin = _extract_origin(custom_api_base)
+                inferred_origin = extract_origin(custom_api_base)
                 if inferred_origin:
                     self.web_app_url = inferred_origin
 
@@ -95,7 +95,7 @@ class NebulaHandler(MiniAppApiFlow):
         *,
         is_post: bool = False,
     ) -> dict[str, str]:
-        origin = _extract_origin(self.web_app_url) or self.web_app_url
+        origin = extract_origin(self.web_app_url) or self.web_app_url
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Referer": f"{self.web_app_url}/",
@@ -109,8 +109,8 @@ class NebulaHandler(MiniAppApiFlow):
         return headers
 
     async def checkin_with_init_data(self, init_data: str) -> CheckinResult:
-        enrich_info = _parse_bool(self.options.get("enrich_info", True), default=True)
-        check_guest_config = _parse_bool(
+        enrich_info = parse_bool(self.options.get("enrich_info", True), default=True)
+        check_guest_config = parse_bool(
             self.options.get("check_guest_config", True),
             default=True,
         )
@@ -121,7 +121,7 @@ class NebulaHandler(MiniAppApiFlow):
         if info is None:
             return info_err or self.error("无法获取 Nebula 用户信息")
 
-        balance = _safe_int(info.get("balance"))
+        balance = safe_int(info.get("balance"))
         if _is_already_checked_in(info):
             extra = _build_extra_info(info, include_next_checkin=True, enrich_info=enrich_info)
             next_text = extra.get("下次签到")
@@ -159,7 +159,7 @@ class NebulaHandler(MiniAppApiFlow):
         # 4. 判定签到结果
         if status_code == 200 and isinstance(payload, dict) and payload.get("code") == 200:
             data = payload.get("data")
-            coin = _safe_int(data.get("coin")) if isinstance(data, dict) else None
+            coin = safe_int(data.get("coin")) if isinstance(data, dict) else None
             if coin is None or coin < 0:
                 return self.unknown(
                     _sanitize_payload_snippet(payload),
@@ -169,7 +169,7 @@ class NebulaHandler(MiniAppApiFlow):
             # 签到成功后低成本刷新最新余额与下次签到时间（刷新失败静默降级，不覆盖成功状态）
             refreshed = await self._try_refresh_user_info(init_data)
             if refreshed is not None:
-                new_balance = _safe_int(refreshed.get("balance"))
+                new_balance = safe_int(refreshed.get("balance"))
                 extra = _build_extra_info(
                     refreshed,
                     include_next_checkin=True,
@@ -208,7 +208,7 @@ class NebulaHandler(MiniAppApiFlow):
                 msg = f"今日已签到，下次签到时间: {next_text}" if next_text else "今日已签到"
                 return self.already_signed(
                     message=msg,
-                    total_points=_safe_int(rechecked.get("balance")),
+                    total_points=safe_int(rechecked.get("balance")),
                     extra_info=extra,
                 )
 
@@ -320,7 +320,7 @@ class NebulaHandler(MiniAppApiFlow):
         if not isinstance(data, dict) or "enable_checkin" not in data:
             return None
 
-        return _parse_bool(data.get("enable_checkin"), default=True)
+        return parse_bool(data.get("enable_checkin"), default=True)
 
     async def _api_request(
         self,
@@ -352,41 +352,6 @@ class NebulaHandler(MiniAppApiFlow):
         except Exception:
             body = response.text
         return (response.status_code, body), None
-
-
-def _is_valid_http_url(url: str) -> bool:
-    if not url:
-        return False
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-
-
-def _extract_origin(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme and parsed.netloc:
-        return f"{parsed.scheme}://{parsed.netloc}"
-    return ""
-
-
-def _safe_int(value: Any) -> Optional[int]:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _parse_bool(value: Any, *, default: bool = False) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in ("true", "1", "yes", "on"):
-            return True
-        if lowered in ("false", "0", "no", "off"):
-            return False
-    return default
 
 
 def _extract_api_message(payload: Any) -> str:

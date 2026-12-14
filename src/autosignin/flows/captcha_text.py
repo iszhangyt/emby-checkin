@@ -24,6 +24,7 @@ from ..core.matcher import (
     truncate_text,
 )
 from ..core.result import CheckinResult
+from ..core.utils import safe_int
 from ..providers.media import synthesize_animation_frames
 from .base import BaseTelegramHandler
 
@@ -57,11 +58,10 @@ class CaptchaTextFlow(BaseTelegramHandler):
     total_patterns: Sequence[str] = DEFAULT_TOTAL_PATTERNS
 
     def _effective_max_retries(self) -> int:
-        raw = self.options.get("max_retries", self.max_retries)
-        try:
-            return max(1, int(raw))
-        except (TypeError, ValueError):
+        parsed = safe_int(self.options.get("max_retries"))
+        if parsed is None:
             return max(1, self.max_retries)
+        return max(1, parsed)
 
     def extract_extra_info(self, text: str) -> dict[str, str]:
         """子类可覆盖此方法，从成功/已签到响应文本中提取结构化附加字段"""
