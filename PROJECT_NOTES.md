@@ -43,7 +43,8 @@ src/autosignin/
     │   ├── nebula.py
     │   ├── zpr.py
     │   ├── zzm.py
-    │   └── bocchi.py
+    │   ├── bocchi.py
+    │   └── iKuuuuVPN.py
     └── http/                    # 独立外部 HTTP/Web 签到服务目录（自动发现）
 ```
 
@@ -58,6 +59,7 @@ src/autosignin/
 | `zpr` | 纸片人 Emby | `@zpr_emby_bot` | Web API（优先 `/checkin` 令牌 + TMA 双认证） | 纸币 | 否（文档：`doc/zpr.md`） |
 | `zzm` | 这只猫 Emby | `@zzmeb_bot` | 双通道组合（Bot 面板算术验证 + Mini App Cookie API） | 猫币 | 否（文档：`doc/zzm.md`） |
 | `bocchi` | 結束バンド Emby | `@Bocchi_the_Roc_bot` | `MiniAppApiFlow` + `cf-clearance-scraper` Turnstile 求解 + 余额/到期补查 | STARRY | 否（`custom_captcha` 时可复用 AI；文档：`doc/bocchi.md`） |
+| `iKuuuuVPN` | iKuuuuVPN | `@iKuuuu_VPN_bot` | 直接命令签到（`BaseTelegramHandler`）+ `/traffic` 流量补查 | MB | 否（文档：`doc/iKuuuuVPN.md`） |
 
 > 注：旧版中的 `shrek` 和 `tanhua` 服务已按要求下线移除；原 `tanhua` 的 GIF/MP4 帧稳定性掩码合成算法与防空串选项匹配能力已分别沉淀至 `providers/media.py` 与 `core/matcher.py`，可供后续动态验证码服务直接复用。
 

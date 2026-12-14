@@ -111,6 +111,15 @@ telegram:
           #   #     username: ""
           #   #     password: ""
 
+        # 8. 直接命令签到型（BaseTelegramHandler + /traffic 后置流量补查）
+        - name: "iKuuuuVPN"
+          handler: "iKuuuuVPN"
+          bot_username: "iKuuuu_VPN_bot"
+          enabled: true
+          # 可选配置：
+          # options:
+          #   enrich_info: true     # 签到/已签到后自动调用 /traffic 补全剩余流量与今日已用
+
     # 可按需增加更多 Telegram 账号：
     # - name: "备用账号"
     #   phone: "+8613900139000"
