@@ -46,7 +46,8 @@ src/autosignin/
     │   ├── bocchi.py
     │   └── iKuuuuVPN.py
     └── http/                    # 独立外部 HTTP/Web 签到服务目录（自动发现）
-        └── lanerc.py
+        ├── lanerc.py
+        └── twodfan.py
 ```
 
 ## 当前已迁移的活跃服务
@@ -60,6 +61,7 @@ src/autosignin/
 | `zpr` | 纸片人 Emby | `@zpr_emby_bot` | Web API（优先 `/checkin` 令牌 + TMA 双认证） | 纸币 | 否（文档：`doc/zpr.md`） |
 | `zzm` | 这只猫 Emby | `@zzmeb_bot` | 双通道组合（Bot 面板算术验证 + Mini App Cookie API） | 猫币 | 否（文档：`doc/zzm.md`） |
 | `lanerc` | Lanerc | 外部 HTTP | `BaseHttpHandler`（每日 3 次 × 5 金币，间隔 40s） | 金币 | 否（文档：`doc/lanerc.md`） |
+| `2dfan` | 2DFan | 外部 HTTP | `BaseHttpHandler`（HMAC 签名 Cookie 直签 / 账密回退 + `/api/users/{id}` 补查） | 积分 | 否（文档：`doc/2dfan.md`） |
 | `bocchi` | 結束バンド Emby | `@Bocchi_the_Roc_bot` | `MiniAppApiFlow` + `cf-clearance-scraper` Turnstile 求解 + 余额/到期补查 | STARRY | 否（`custom_captcha` 时可复用 AI；文档：`doc/bocchi.md`） |
 | `iKuuuuVPN` | iKuuuuVPN | `@iKuuuu_VPN_bot` | 直接命令签到（`BaseTelegramHandler`）+ `/traffic` 流量补查 | MB | 否（文档：`doc/iKuuuuVPN.md`） |
 

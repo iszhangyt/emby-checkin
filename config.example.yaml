@@ -141,6 +141,19 @@ external_services: []
 #     options:
 #       baseurl: "https://api777.jngaoke.cn"
 #       authorization: "your-jwt-token"
+#
+#   # 2DFan 外部 HTTP 签到示例（推荐 Cookie 直签，亦支持账密登录或 401 回退）：
+#   - name: "2DFan"
+#     handler: "2dfan"
+#     enabled: true
+#     options:
+#       signing_key: "your-2dfan-signing-key"
+#       cookie: "_project_hgc_session=your-session-cookie"
+#       user_id: 123456                                # 可选：填后补查总积分/连续签到/等级
+#       # username: "your-username-or-email"           # 可选：未填 cookie 或 cookie 401 回退时使用
+#       # password: "your-password"
+#       # base_url: "https://api-gate-v2.acghost.vip"  # 可选：默认官方网关
+#       # enrich_info: true                            # 可选：签到后补查总积分/连续签到/等级
 
 # 多渠道签到结果推送配置
 notifications:
