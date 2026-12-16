@@ -60,10 +60,48 @@ _SAFE_BIN_OPS: dict[type[ast.operator], Any] = {
     ast.Mult: operator.mul,
 }
 
-# 匹配同行算术题表达式（如 "4 + 5 = ?"、"(4 + 5) × 2 = ？"、"18 ÷ 3 ="），
+# 常见全角/Unicode 数学符号到标准 ASCII 运算符的归一化映射表
+# （覆盖 Unicode 数学减号 U+2212 '−'、短破折号、全角符号与点乘符号，避免正则漏匹配）
+_MATH_MINUS_TRANSLATION = str.maketrans(
+    {
+        "\u2212": "-",  # Unicode MINUS SIGN '−'
+        "\uff0d": "-",  # 全角减号 '－'
+        "\u2013": "-",  # EN DASH '–'
+        "\u2014": "-",  # EM DASH '—'
+        "\ufe63": "-",  # 小写连字符 '﹣'
+        "\u2010": "-",  # HYPHEN '‐'
+        "\u2011": "-",  # NON-BREAKING HYPHEN '‑'
+    }
+)
+_MATH_CHAR_TRANSLATION = str.maketrans(
+    {
+        "（": "(",
+        "）": ")",
+        "＋": "+",
+        "\ufe62": "+",  # 小写加号 '﹢'
+        "\u2212": "-",
+        "\uff0d": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\ufe63": "-",
+        "\u2010": "-",
+        "\u2011": "-",
+        "×": "*",
+        "＊": "*",
+        "\u22c5": "*",  # DOT OPERATOR '⋅'
+        "\u2219": "*",  # BULLET OPERATOR '∙'
+        "\u00b7": "*",  # MIDDLE DOT '·'
+        "÷": "/",
+        "／": "/",
+        "＝": "=",
+        "？": "?",
+    }
+)
+
+# 匹配归一化后的同行算术题表达式（如 "4 + 5 = ?"、"(4 + 5) * 2 = ?"、"18 / 3 ="），
 # 要求等号后必须为问号或行尾（拒绝 "4 + 5 = 9" 等已给答案的普通等式），且禁止跨行误拼数字
 _MATH_EXPR_RE = re.compile(
-    r"([(\（]*[ \t]*-?\d+(?:[ \t]*[)\）]*[ \t]*[+\-*/×xX÷＋－＊／][ \t]*[(\（]*[ \t]*-?\d+[ \t]*[)\）]*)+)[ \t]*[=＝][ \t]*(?:[?？]|$|\r?\n)"
+    r"(\(*[ \t]*-?\d+(?:[ \t]*\)*[ \t]*[+\-*/xX][ \t]*\(*[ \t]*-?\d+[ \t]*\)*)+)[ \t]*=[ \t]*(?:\?|$|\r?\n)"
 )
 
 
@@ -923,23 +961,14 @@ def solve_math_expression(text: str) -> Optional[int]:
     """
     if not text:
         return None
-    matched = _MATH_EXPR_RE.search(text)
+    # 先统一归一化 Unicode/全角数学符号（含 U+2212 '−'），再进行正则匹配
+    pre_normalized = text.translate(_MATH_CHAR_TRANSLATION)
+    matched = _MATH_EXPR_RE.search(pre_normalized)
     if not matched:
         return None
 
     expr = matched.group(1)
-    normalized = (
-        expr.replace("（", "(")
-        .replace("）", ")")
-        .replace("＋", "+")
-        .replace("－", "-")
-        .replace("×", "*")
-        .replace("x", "*")
-        .replace("X", "*")
-        .replace("＊", "*")
-        .replace("÷", "/")
-        .replace("／", "/")
-    )
+    normalized = expr.replace("x", "*").replace("X", "*")
 
     try:
         tree = ast.parse(normalized, mode="eval")
@@ -990,15 +1019,20 @@ def _find_answer_button(message: Any, answer: int) -> Optional[Any]:
     target = str(answer)
     buttons = get_inline_buttons(message)
 
-    # 1. 首选严格完全相等匹配（彻底防止 "1" 误匹配到 "10"）
+    # 1. 首选严格完全相等匹配（彻底防止 "1" 误匹配到 "10"，兼容 Unicode 负号 '−'）
     for btn in buttons:
-        if (getattr(btn, "text", "") or "").strip() == target:
+        btn_text = (getattr(btn, "text", "") or "").strip().translate(_MATH_MINUS_TRANSLATION)
+        if btn_text == target:
             return btn
 
-    # 2. 次选按独立数字 token 匹配（排除前导负号干扰，防止 "-5" 误命中 "5"；仅唯一命中时采用）
+    # 2. 次选按独立数字 token 匹配（排除前导负号干扰，防止 "-5"/"−5" 误命中 "5"；仅唯一命中时采用）
     token_pattern = re.compile(rf"(?<![\d-]){re.escape(target)}(?!\d)")
     candidates = [
-        btn for btn in buttons if token_pattern.search((getattr(btn, "text", "") or "").strip())
+        btn
+        for btn in buttons
+        if token_pattern.search(
+            (getattr(btn, "text", "") or "").strip().translate(_MATH_MINUS_TRANSLATION)
+        )
     ]
     if len(candidates) == 1:
         return candidates[0]

@@ -1551,8 +1551,12 @@ def _zzm_panel_buttons(mini_url: str = "https://user.covh.eu.org/mini") -> list[
 
 def test_zzm_solve_math_expression_handles_operators_and_rejects_unsafe() -> None:
     assert solve_math_expression("🧮 签到验证\n\n4 + 5 = ?\n\n请选择正确答案") == 9
+    assert solve_math_expression("🧮 签到验证\n\n6 \u2212 5 = ?\n\n请选择正确答案，答对后完成签到。") == 1
     assert solve_math_expression("12 - 7 = ？") == 5
+    assert solve_math_expression("12 – 7 = ?") == 5
+    assert solve_math_expression("\u22123 + 8 = ?") == 5
     assert solve_math_expression("6 × 7 = ?") == 42
+    assert solve_math_expression("6 ⋅ 7 = ?") == 42
     assert solve_math_expression("18 ÷ 3 = ?") == 6
     assert solve_math_expression("3 ＋ 4 － 2 ＝ ?") == 5
     assert solve_math_expression("(4 + 5) × 2 = ?") == 18
@@ -2060,6 +2064,12 @@ async def test_zzm_failed_priority_unrecognized_challenge_and_channel_exception_
         [[FakeButton("A. -5", b"a"), FakeButton("B. 15", b"b")]]
     )
     assert _find_answer_button(neg_msg, 5) is None
+    neg_msg.reply_markup = FakeMarkup(
+        [[FakeButton("A. \u22125", b"a"), FakeButton("B. 15", b"b")]]
+    )
+    assert _find_answer_button(neg_msg, 5) is None
+    neg_btn = _find_answer_button(neg_msg, -5)
+    assert neg_btn is not None and neg_btn.text == "A. \u22125"
     neg_msg.reply_markup = FakeMarkup(
         [[FakeButton("A. -5", b"a"), FakeButton("B. 5", b"b")]]
     )
