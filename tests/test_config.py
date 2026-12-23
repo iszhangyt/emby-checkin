@@ -100,6 +100,18 @@ external_services:
     assert resolved.api_key == "override-nsl-key"
     assert resolved.timeout == 90
 
+    # 统一 captcha 配置解析：兼容旧 nslsolver 回退（空串 options.captcha 不屏蔽回退）+ 优先使用 captcha
+    cap_fallback = cfg.resolve_captcha_config({"captcha": "   "})
+    assert cap_fallback.provider == "nslsolver"
+    assert cap_fallback.api_key == "global-nsl-key"
+
+    cap_override = cfg.resolve_captcha_config(
+        {"captcha": {"provider": "2captcha", "api_key": "2cap-k", "base_url": "https://api.2captcha.com/createTask/"}}
+    )
+    assert cap_override.provider == "2captcha"
+    assert cap_override.api_key == "2cap-k"
+    assert cap_override.effective_base_url() == "https://api.2captcha.com"
+
 
 def test_missing_config_file_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):

@@ -12,14 +12,14 @@
    - 可选预查 GET /api/settings/site/public 确认 signInEnabled 开关；
    - 查询 GET /api/settings/verification/public 确认 checkin 动作的人机验证策略：
      * none / 未启用：直接提交签到；
-     * cloudflare_turnstile_v2：调用 NSLSolver API (type="turnstile") 获取一次性 token；
+     * cloudflare_turnstile_v2：调用已配置的通用打码服务（2Captcha / NSLSolver）获取一次性 token；
      * custom_captcha：调用图形验证码接口并复用框架 AI 视觉识别完成校验；
    - 调用 POST /api/telegram-miniapp/checkin 提交签到（禁用状态码自动重试）；
 4. 签到成功或已签到后，按需补查 POST /api/telegram-miniapp/auth 与
    POST /api/telegram-miniapp/emby-accounts 更新最新 STARRY 余额、会员等级与 Emby 到期时间
    （补查失败静默降级，绝不影响主签到结果）；
 5. 日常全链路使用桌面 Chrome UA 直连，仅在实际触发全页 Cloudflare 质询页（403/503）
-   且已配置 nslsolver.proxy 时，按需调用 NSLSolver (type="challenge") 获取 cf_clearance 后重试一次。
+   且当前打码服务支持全页 challenge 并配置了 proxy 时，按需获取 cf_clearance 后经同代理重试一次。
 """
 import base64
 from datetime import datetime, timezone
@@ -30,22 +30,22 @@ from urllib.parse import parse_qs
 
 import httpx
 
-from ...core.config import ConfigError, NSLSolverConfig
+from ...core.config import CaptchaSolverConfig, ConfigError, NSLSolverConfig
 from ...core.matcher import truncate_text
 from ...core.registry import register_service
 from ...core.result import CheckinResult
 from ...core.utils import extract_origin, is_valid_http_url, parse_bool, safe_int
 from ...flows.miniapp_api import MiniAppApiFlow
-from ...providers.nslsolver import (
-    NSLSolverAuthError,
-    NSLSolverBackendError,
-    NSLSolverBalanceError,
-    NSLSolverError,
-    NSLSolverForbiddenError,
-    NSLSolverRateLimitError,
-    NSLSolverSolveError,
-    NSLSolverTimeoutError,
-    create_nslsolver_client,
+from ...providers.captcha import (
+    CaptchaAuthError,
+    CaptchaBackendError,
+    CaptchaBalanceError,
+    CaptchaForbiddenError,
+    CaptchaRateLimitError,
+    CaptchaSolveError,
+    CaptchaSolverError,
+    CaptchaTimeoutError,
+    create_captcha_solver,
 )
 
 # 规范化 ISO 8601 小数秒，兼容 Python 3.10+ fromisoformat
@@ -122,14 +122,21 @@ class BocchiHandler(MiniAppApiFlow):
             if not has_custom_web_app:
                 self.web_app_url = f"{custom_api_base}/telegram-miniapp"
 
-        # 若外部未通过引擎注入 nslsolver（例如单测或独立调用），自动从 options.nslsolver 构造
-        self._nslsolver_config_error: str = ""
-        if self.nslsolver is None and "nslsolver" in self.options and self.options["nslsolver"] is not None:
+        # 若外部未通过引擎注入 captcha_solver（例如单测或独立调用），自动从 options.captcha / options.nslsolver 构造
+        self._solver_config_error: str = ""
+        if self.captcha_solver is None:
             try:
-                nsl_cfg = NSLSolverConfig().merge_override(self.options["nslsolver"])
-                self.nslsolver = create_nslsolver_client(nsl_cfg, http_client=self.http)
+                if "captcha" in self.options and self.options["captcha"] is not None:
+                    cap_cfg = CaptchaSolverConfig().merge_override(self.options["captcha"])
+                    self.captcha_solver = create_captcha_solver(cap_cfg, http_client=self.http)
+                elif "nslsolver" in self.options and self.options["nslsolver"] is not None:
+                    nsl_cfg = NSLSolverConfig().merge_override(self.options["nslsolver"])
+                    self.captcha_solver = create_captcha_solver(
+                        nsl_cfg.to_captcha_config(), http_client=self.http
+                    )
+                self.nslsolver = self.captcha_solver
             except ConfigError as exc:
-                self._nslsolver_config_error = str(exc)
+                self._solver_config_error = str(exc)
 
         # 运行期内按需过全页 CF 盾获取到的临时会话（平时全直连，绝不主动预热）
         self._cf_cookie_header: str = ""
@@ -138,12 +145,16 @@ class BocchiHandler(MiniAppApiFlow):
         self._proxy_client: Optional[httpx.AsyncClient] = None
 
     def _clean_web_app_url(self) -> str:
-        """返回剥离 #fragment 后的规范页面 URL（用于 Referer 与 NSLSolver 请求）"""
+        """返回剥离 #fragment 后的规范页面 URL（用于 Referer 与打码服务请求）"""
         return self.web_app_url.split("#", 1)[0]
 
     def _can_fallback_challenge(self) -> bool:
-        """NSLSolver challenge 模式强制要求 proxy，仅在配置了有效 proxy 时启用按需回退"""
-        return self.nslsolver is not None and bool(self.nslsolver.proxy)
+        """仅当当前打码商支持全页 Cloudflare Challenge 且配置了有效 proxy 时启用按需回退"""
+        return (
+            self.captcha_solver is not None
+            and self.captcha_solver.supports_challenge
+            and bool(self.captcha_solver.proxy)
+        )
 
     def _build_headers(
         self,
@@ -446,45 +457,48 @@ class BocchiHandler(MiniAppApiFlow):
         )
 
     async def _solve_turnstile(self, site_key: str) -> tuple[Optional[str], Optional[CheckinResult]]:
-        """调用 NSLSolver API (type="turnstile") 求解一次性 Turnstile Token"""
-        if self._nslsolver_config_error:
-            self.logger.error("%s", self._nslsolver_config_error)
-            return None, self.error(self._nslsolver_config_error)
-        if self.nslsolver is None:
+        """调用通用打码服务（2Captcha / NSLSolver）求解一次性 Turnstile Token"""
+        if self._solver_config_error:
+            self.logger.error("%s", self._solver_config_error)
+            return None, self.error(self._solver_config_error)
+        if self.captcha_solver is None:
             reason = (
                 "站点签到启用了 Cloudflare Turnstile v2 人机验证，"
-                "请在顶层 nslsolver.api_key 或服务 options.nslsolver 中配置 NSLSolver API Key"
+                "请在顶层 captcha（provider/api_key）或服务 options.captcha 中配置打码服务"
             )
             self.logger.warning("%s", reason)
             return None, self.failed(message=reason, error=reason)
 
-        self.logger.info("正在通过 NSLSolver 求解 Cloudflare Turnstile 验证...")
+        provider = self.captcha_solver.provider_name
+        self.logger.info("正在通过 %s 求解 Cloudflare Turnstile 验证...", provider)
         try:
-            solution = await self.nslsolver.solve_turnstile(
+            solution = await self.captcha_solver.solve_turnstile(
                 site_key=site_key,
                 url=self._clean_web_app_url(),
             )
+            if solution.user_agent:
+                self._active_user_agent = solution.user_agent
             return solution.token, None
-        except NSLSolverTimeoutError as exc:
+        except CaptchaTimeoutError as exc:
             return None, self.timeout_result(str(exc))
-        except NSLSolverAuthError as exc:
-            return None, self.error(f"NSLSolver API Key 无效 (HTTP 401): {exc}")
-        except NSLSolverBalanceError as exc:
-            return None, self.error(f"NSLSolver 账户余额不足 (HTTP 402): {exc}")
-        except NSLSolverForbiddenError as exc:
-            return None, self.error(f"NSLSolver 无权使用该验证类型或已达限额 (HTTP 403): {exc}")
-        except NSLSolverRateLimitError as exc:
+        except CaptchaAuthError as exc:
+            return None, self.error(f"{provider} API Key 无效: {exc}")
+        except CaptchaBalanceError as exc:
+            return None, self.error(f"{provider} 账户余额不足: {exc}")
+        except CaptchaForbiddenError as exc:
+            return None, self.error(f"{provider} 无权使用该验证类型或已达限额: {exc}")
+        except CaptchaRateLimitError as exc:
             return None, self.failed(
-                message="NSLSolver 触发频率限制，请稍后重试",
-                error=f"NSLSolver 触发频率限制 (HTTP 429): {exc}",
+                message=f"{provider} 触发频率限制或队列已满，请稍后重试",
+                error=f"{provider} 触发频率限制或队列已满: {exc}",
             )
-        except (NSLSolverSolveError, NSLSolverBackendError) as exc:
+        except (CaptchaSolveError, CaptchaBackendError) as exc:
             return None, self.failed(
                 message=f"Turnstile 求解失败: {exc}",
-                error=f"NSLSolver 求解失败: {exc}",
+                error=f"{provider} 求解失败: {exc}",
             )
-        except NSLSolverError as exc:
-            return None, self.error(f"调用 NSLSolver 异常: {exc}")
+        except CaptchaSolverError as exc:
+            return None, self.error(f"调用 {provider} 异常: {exc}")
 
     async def _solve_custom_captcha(self) -> tuple[Optional[str], Optional[CheckinResult]]:
         """当站点切换为 custom_captcha 时，复用框架 VisionRecognizer 自动识别图形验证码"""
@@ -607,23 +621,23 @@ class BocchiHandler(MiniAppApiFlow):
 
     async def _try_challenge_clearance(self) -> bool:
         """
-        仅在直连遇到全页 Cloudflare 质询页（403/503）且配置了 nslsolver.proxy 时按需触发：
-        调用 NSLSolver (type="challenge") 获取 cf_clearance Cookie 与匹配 User-Agent，
-        并切换后续目标站点请求走同一代理出口以保证 cf_clearance 有效。
+        仅在直连遇到全页 Cloudflare 质询页（403/503）且打码商支持 challenge 并配置了 proxy 时按需触发：
+        获取 cf_clearance Cookie 与匹配 User-Agent，并切换后续目标站点请求走同一代理出口。
         """
         if self._waf_clearance_attempted or not self._can_fallback_challenge():
             return False
 
-        assert self.nslsolver is not None
+        assert self.captcha_solver is not None
         self._waf_clearance_attempted = True
-        self.logger.info("检测到全页 Cloudflare 质询拦截，按需调用 NSLSolver (challenge) 获取 cf_clearance...")
+        provider = self.captcha_solver.provider_name
+        self.logger.info("检测到全页 Cloudflare 质询拦截，按需调用 %s (challenge) 获取 cf_clearance...", provider)
         try:
-            solution = await self.nslsolver.solve_challenge(
+            solution = await self.captcha_solver.solve_challenge(
                 url=self._clean_web_app_url(),
                 user_agent=self._active_user_agent,
             )
         except Exception as exc:
-            self.logger.warning("调用 NSLSolver (challenge) 失败（已忽略）: %s", exc)
+            self.logger.warning("调用 %s (challenge) 失败（已忽略）: %s", provider, exc)
             return False
 
         if solution.cookies:
@@ -638,7 +652,7 @@ class BocchiHandler(MiniAppApiFlow):
         if self._cf_cookie_header:
             if self._proxy_client is not None:
                 await self._proxy_client.aclose()
-            self._proxy_client = self._create_proxy_client(self.nslsolver.proxy)
+            self._proxy_client = self._create_proxy_client(self.captcha_solver.proxy)
             return True
         return False
 

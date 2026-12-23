@@ -83,8 +83,97 @@ class AIConfig(BaseModel):
         return self.timeout if self.timeout is not None else fallback_timeout
 
 
+_CAPTCHA_DEFAULT_URLS: dict[str, str] = {
+    "2captcha": "https://api.2captcha.com",
+    "nslsolver": "https://api.nslsolver.com",
+}
+
+
+class CaptchaSolverConfig(BaseModel):
+    """通用打码服务配置（支持多厂商：2captcha / nslsolver，支持全局默认 + 单服务局部覆盖）"""
+
+    provider: Literal["2captcha", "nslsolver"] = Field(
+        default="2captcha", description="打码服务提供商（2captcha | nslsolver）"
+    )
+    api_key: str = Field(default="", description="打码平台 API 密钥")
+    base_url: str = Field(default="", description="可选自定义 API 基址（留空自动使用该平台官方默认地址）")
+    timeout: int = Field(default=120, ge=5, le=300, description="单次求解总超时时间（秒）")
+    poll_interval: float = Field(
+        default=5.0, ge=0.5, le=30.0, description="异步轮询平台（如 2Captcha）的轮询间隔（秒）"
+    )
+    max_retries: int = Field(default=2, ge=0, le=5, description="遇到队列满/频控/临时故障时的最大重试次数")
+    proxy: str = Field(default="", description="可选代理地址（如 http://user:pass@host:port 或 socks5://host:port）")
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            aliases = {"twocaptcha": "2captcha", "2cap": "2captcha", "nsl": "nslsolver"}
+            return aliases.get(cleaned, cleaned)
+        return value
+
+    @field_validator("api_key", "proxy", mode="before")
+    @classmethod
+    def _strip_fields(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("base_url", mode="before")
+    @classmethod
+    def _normalize_base_url(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip().rstrip("/")
+            if not cleaned:
+                return ""
+            for suffix in ("/createTask", "/getTaskResult", "/getBalance", "/solve"):
+                if cleaned.endswith(suffix):
+                    cleaned = cleaned[: -len(suffix)]
+                    break
+            if not is_valid_http_url(cleaned):
+                raise ValueError("captcha.base_url 必须是包含协议与主机名的有效 HTTP/HTTPS URL")
+            return cleaned
+        return value
+
+    def effective_base_url(self) -> str:
+        """获取实际生效的 API 基址（未显式配置时返回对应厂商默认地址）"""
+        if self.base_url:
+            return self.base_url
+        return _CAPTCHA_DEFAULT_URLS[self.provider]
+
+    def merge_override(self, override: Any) -> "CaptchaSolverConfig":
+        """
+        将单服务级 options.captcha 合并到当前全局配置上
+
+        支持两种写法：
+        1. 字符串简写：视为覆盖 api_key；
+        2. 字典映射：覆盖 provider / api_key / base_url / timeout / poll_interval / max_retries / proxy。
+        """
+        if override is None or (isinstance(override, str) and not override.strip()):
+            return self
+        if isinstance(override, str):
+            override_dict: dict[str, Any] = {"api_key": override.strip()}
+        elif isinstance(override, dict):
+            override_dict = dict(override)
+        else:
+            raise ConfigError("服务配置中的 options.captcha 必须是字符串（API Key）或字典映射类型")
+
+        merged = self.model_dump()
+        # 若局部覆盖切换了 provider 且未显式指定新的 base_url，清空继承自旧厂商的 base_url 防止错配
+        if "provider" in override_dict and override_dict["provider"] is not None and "base_url" not in override_dict:
+            merged["base_url"] = ""
+        for key, value in override_dict.items():
+            if value is not None:
+                merged[key] = value
+        try:
+            return CaptchaSolverConfig.model_validate(merged)
+        except ValidationError as exc:
+            raise ConfigError(_format_validation_error(exc)) from exc
+
+
 class NSLSolverConfig(BaseModel):
-    """NSLSolver 打码服务配置（支持全局默认 + 单服务局部覆盖）"""
+    """NSLSolver 打码服务配置（向后兼容旧顶层 nslsolver 配置段）"""
 
     api_key: str = Field(default="", description="NSLSolver API 密钥 (X-API-Key)")
     base_url: str = Field(default="https://api.nslsolver.com", description="API 基础地址")
@@ -114,13 +203,7 @@ class NSLSolverConfig(BaseModel):
         return value
 
     def merge_override(self, override: Any) -> "NSLSolverConfig":
-        """
-        将单服务级 options.nslsolver 合并到当前全局配置上
-
-        支持两种写法：
-        1. 字符串简写：视为覆盖 api_key；
-        2. 字典映射：覆盖 api_key / base_url / timeout / max_retries / proxy。
-        """
+        """将单服务级 options.nslsolver 合并到当前全局配置上"""
         if override is None or (isinstance(override, str) and not override.strip()):
             return self
         if isinstance(override, str):
@@ -138,6 +221,17 @@ class NSLSolverConfig(BaseModel):
             return NSLSolverConfig.model_validate(merged)
         except ValidationError as exc:
             raise ConfigError(_format_validation_error(exc)) from exc
+
+    def to_captcha_config(self) -> CaptchaSolverConfig:
+        """转换为统一的 CaptchaSolverConfig"""
+        return CaptchaSolverConfig(
+            provider="nslsolver",
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            proxy=self.proxy,
+        )
 
 
 class TelegramServiceConfig(BaseModel):
@@ -254,6 +348,7 @@ class AppConfig(BaseModel):
 
     settings: SettingsConfig = Field(default_factory=SettingsConfig)
     ai: AIConfig = Field(default_factory=AIConfig)
+    captcha: CaptchaSolverConfig = Field(default_factory=CaptchaSolverConfig)
     nslsolver: NSLSolverConfig = Field(default_factory=NSLSolverConfig)
     telegram: Optional[TelegramConfig] = Field(default=None)
     external_services: list[ExternalServiceConfig] = Field(default_factory=list)
@@ -266,15 +361,19 @@ class AppConfig(BaseModel):
         if not has_tg_accounts and not has_external:
             raise ValueError("配置文件中至少需要配置一个 Telegram 账号或一个外部签到服务")
 
-        # 启动阶段即预校验所有服务的 options.ai 与 options.nslsolver 局部覆盖，避免运行到一半才报错
+        # 启动阶段即预校验所有服务的 options.ai / options.captcha / options.nslsolver 局部覆盖
         if self.telegram:
             for account in self.telegram.accounts:
                 for service in account.services:
                     if "ai" in service.options and service.options["ai"] is not None:
                         self.ai.merge_override(service.options["ai"])
+                    if "captcha" in service.options and service.options["captcha"] is not None:
+                        self.captcha.merge_override(service.options["captcha"])
                     if "nslsolver" in service.options and service.options["nslsolver"] is not None:
                         self.nslsolver.merge_override(service.options["nslsolver"])
         for ext_service in self.external_services:
+            if "captcha" in ext_service.options and ext_service.options["captcha"] is not None:
+                self.captcha.merge_override(ext_service.options["captcha"])
             if "nslsolver" in ext_service.options and ext_service.options["nslsolver"] is not None:
                 self.nslsolver.merge_override(ext_service.options["nslsolver"])
         return self
@@ -288,10 +387,32 @@ class AppConfig(BaseModel):
 
     def resolve_nslsolver_config(self, service_options: dict[str, Any]) -> NSLSolverConfig:
         """
-        解析单个服务最终生效的 NSLSolver 配置（全局默认 + 局部覆盖）
+        解析单个服务最终生效的 NSLSolver 配置（兼容旧配置写法）
         """
         override = service_options.get("nslsolver")
         return self.nslsolver.merge_override(override)
+
+    def resolve_captcha_config(self, service_options: dict[str, Any]) -> CaptchaSolverConfig:
+        """
+        解析单个服务最终生效的统一打码服务配置
+
+        优先级：
+        1. 单服务 options.captcha（合并到顶层 captcha）
+        2. 单服务 options.nslsolver（兼容旧写法，合并到顶层 nslsolver）
+        3. 顶层 captcha（若已配置 api_key）
+        4. 顶层 nslsolver（兼容旧写法，若已配置 api_key）
+        """
+        raw_captcha = service_options.get("captcha")
+        if raw_captcha is not None and not (isinstance(raw_captcha, str) and not raw_captcha.strip()):
+            return self.captcha.merge_override(raw_captcha)
+        raw_nsl = service_options.get("nslsolver")
+        if raw_nsl is not None and not (isinstance(raw_nsl, str) and not raw_nsl.strip()):
+            return self.nslsolver.merge_override(raw_nsl).to_captcha_config()
+        if self.captcha.api_key:
+            return self.captcha
+        if self.nslsolver.api_key:
+            return self.nslsolver.to_captcha_config()
+        return self.captcha
 
 
 def _format_validation_error(exc: ValidationError) -> str:

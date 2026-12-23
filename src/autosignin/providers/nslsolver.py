@@ -17,7 +17,6 @@ NSLSolver 验证码与反爬挑战求解能力提供者
   - 503: 后端服务暂不可用（不扣费，可指数退避重试）
 """
 import asyncio
-from dataclasses import dataclass, field
 import logging
 from typing import Any, Optional
 
@@ -25,6 +24,20 @@ import httpx
 
 from ..core.config import NSLSolverConfig
 from ..core.http_client import RetryAsyncClient
+from .captcha import (
+    BalanceInfo,
+    CaptchaAuthError,
+    CaptchaBackendError,
+    CaptchaBalanceError,
+    CaptchaForbiddenError,
+    CaptchaRateLimitError,
+    CaptchaSolveError,
+    CaptchaSolver,
+    CaptchaSolverError,
+    CaptchaTimeoutError,
+    ChallengeSolution,
+    TurnstileSolution,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,78 +49,43 @@ _MAX_BACKOFF = 30.0
 _RETRYABLE_STATUS_CODES = frozenset({429, 503})
 
 
-class NSLSolverError(RuntimeError):
+class NSLSolverError(CaptchaSolverError):
     """NSLSolver API 调用异常基类"""
 
-    def __init__(self, message: str, *, status_code: Optional[int] = None):
-        super().__init__(message)
-        self.status_code = status_code
 
-
-class NSLSolverAuthError(NSLSolverError):
+class NSLSolverAuthError(NSLSolverError, CaptchaAuthError):
     """API Key 无效或缺失 (HTTP 401)"""
 
 
-class NSLSolverBalanceError(NSLSolverError):
+class NSLSolverBalanceError(NSLSolverError, CaptchaBalanceError):
     """账户余额不足 (HTTP 402)"""
 
 
-class NSLSolverForbiddenError(NSLSolverError):
+class NSLSolverForbiddenError(NSLSolverError, CaptchaForbiddenError):
     """验证类型无权调用或达到额度限制 (HTTP 403)"""
 
 
-class NSLSolverRateLimitError(NSLSolverError):
+class NSLSolverRateLimitError(NSLSolverError, CaptchaRateLimitError):
     """触发频率限制 (HTTP 429)"""
 
 
-class NSLSolverBackendError(NSLSolverError):
+class NSLSolverBackendError(NSLSolverError, CaptchaBackendError):
     """后端服务暂不可用 (HTTP 503)"""
 
 
-class NSLSolverSolveError(NSLSolverError):
+class NSLSolverSolveError(NSLSolverError, CaptchaSolveError):
     """请求参数错误或求解失败 (HTTP 400 / 响应异常)"""
 
 
-class NSLSolverTimeoutError(NSLSolverError):
+class NSLSolverTimeoutError(NSLSolverError, CaptchaTimeoutError):
     """请求或求解超时"""
 
 
-@dataclass(frozen=True)
-class TurnstileSolution:
-    """Cloudflare Turnstile 求解结果"""
-
-    token: str
-    cost: float = 0.0
-    solve_time_ms: Optional[int] = None
-    type: str = "turnstile"
-
-
-@dataclass(frozen=True)
-class ChallengeSolution:
-    """Cloudflare 全页质询求解结果"""
-
-    cookies: dict[str, str]
-    user_agent: str
-    token: Optional[str] = None
-    cost: float = 0.0
-    type: str = "challenge"
-
-    @property
-    def cf_clearance(self) -> Optional[str]:
-        return self.cookies.get("cf_clearance")
-
-
-@dataclass(frozen=True)
-class BalanceInfo:
-    """NSLSolver 账户余额信息"""
-
-    balance: float
-    currency: str = "USD"
-    extra: dict[str, Any] = field(default_factory=dict)
-
-
-class NSLSolverClient:
+class NSLSolverClient(CaptchaSolver):
     """NSLSolver 异步 HTTP API 客户端"""
+
+    provider_name = "nslsolver"
+    supports_challenge = True
 
     def __init__(
         self,
@@ -145,8 +123,10 @@ class NSLSolverClient:
         *,
         action: Optional[str] = None,
         cdata: Optional[str] = None,
+        user_agent: Optional[str] = None,
     ) -> TurnstileSolution:
-        """求解 Cloudflare Turnstile，返回一次性 token"""
+        """求解 Cloudflare Turnstile，返回一次性 token（NSLSolver 协议不接收 user_agent，静默忽略）"""
+        _ = user_agent
         payload: dict[str, Any] = {
             "type": "turnstile",
             "site_key": site_key.strip(),

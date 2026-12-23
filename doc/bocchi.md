@@ -10,11 +10,11 @@
 | 机器人简介 | `安卓手机，安卓电脑，安卓人` |
 | Mini App / API 基址 | `https://mambo-hachimi.biliblili.uk`（Mini App 路径 `/telegram-miniapp`，API 前缀 `/api`） |
 | 所属交互模式 | Telegram Mini App 认证 + HTTP API + Cloudflare Turnstile v2（`MiniAppApiFlow`） |
-| 人机验证方案 | **NSLSolver API**（`POST https://api.nslsolver.com/solve`，原生 `httpx` 集成，零额外 SDK 依赖） |
+| 人机验证方案 | **通用打码抽象层（`CaptchaSolver`）**：支持 **2Captcha API v2**（推荐，`TurnstileTaskProxyless` / `TurnstileTask`）与 **NSLSolver API**，全部原生异步 `httpx` 实现，零额外 SDK 依赖 |
 | 是否需要 AI | 默认否（仅当站点将 `checkin` 切换为 `custom_captcha` 时复用框架 `VisionRecognizer`） |
 | 积分单位 | `STARRY`（支持两位小数，前端默认兜底文案 `RCoin`，实测由后端下发 `STARRY`） |
 | 签到奖励区间 | `0.9 ~ 5 STARRY`（来自 `GET /api/settings/site/public`：`signInMinAmount` / `signInMaxAmount`） |
-| 探测与更新日期 | 2026-12-14 完成全链路现网实测闭环；2026-12-23 将 Turnstile 求解由自建服务切换为 NSLSolver 托管打码 API |
+| 探测与更新日期 | 2026-12-14 完成全链路现网实测闭环；2026-12-23 抽象统一 `CaptchaSolver` 能力层并接入 2Captcha API v2 与 NSLSolver |
 
 ---
 
@@ -72,40 +72,27 @@
 
 ---
 
-## 4. NSLSolver 协议对齐与签到状态机
+## 4. 打码服务集成（2Captcha / NSLSolver）与签到状态机
 
-### 4.1 NSLSolver API 契约（已对照官方 Python SDK 源码 `NSLSolver/NSLSolver-SDK-Python`）
+### 4.1 2Captcha API v2 协议对齐（推荐默认，`src/autosignin/providers/twocaptcha.py`）
 
-框架通过 `src/autosignin/providers/nslsolver.py` 直接复用项目内置异步 `httpx` 客户端调用 REST API，无需安装依赖 `requests` / `aiohttp` 的第三方 SDK：
+框架通过 `CaptchaSolver` 抽象直接复用内置异步 `httpx` 客户端调用 2Captcha API v2（避免官方同步 `2captcha-python` 阻塞事件循环）：
 
-- **端点**：`POST https://api.nslsolver.com/solve`（同步直出结果，无需任务轮询）；余额查询 `GET /balance`
-- **认证请求头**：`X-API-Key: <api_key>`、`Content-Type: application/json`
-- **Turnstile 求解请求体**：
-  ```json
-  {
-    "type": "turnstile",
-    "site_key": "0x4AAAAAAB5_0tUcL7Homqv5",
-    "url": "https://mambo-hachimi.biliblili.uk/telegram-miniapp"
-  }
-  ```
-  - 成功响应（HTTP 200）：`{"token": "0.***...", "cost": 0.0008, "solve_time_ms": 250, "type": "turnstile"}`
-- **Cloudflare 全页质询回退请求体（可选，仅在配置了 `nslsolver.proxy` 且遇到 403/503 CF 质询页时按需触发）**：
-  ```json
-  {
-    "type": "challenge",
-    "url": "https://mambo-hachimi.biliblili.uk/telegram-miniapp",
-    "proxy": "http://user:pass@host:port",
-    "user_agent": "Mozilla/5.0 ..."
-  }
-  ```
-  - 成功响应（HTTP 200）：`{"cookies": {"cf_clearance": "..."}, "user_agent": "Mozilla/5.0 ...", "cost": 0.001}`
-- **HTTP 状态码处理与计费策略**：
-  - `400`（参数/求解失败，不扣费）→ 立即返回 `FAILED`（不重试）
-  - `401`（API Key 无效）→ 立即返回 `ERROR`（不重试）
-  - `402`（余额不足）→ 立即返回 `ERROR`（不重试）
-  - `403`（验证类型无权调用或达限额）→ 立即返回 `ERROR`（不重试）
-  - `429`（频控）与 `503`（服务暂不可用，不扣费）→ 自动指数退避重试（默认最多 2 次），耗尽后返回 `FAILED`
-  - 请求超时 → 返回 `TIMEOUT`
+- **创建任务**：`POST https://api.2captcha.com/createTask`
+  - 无代理默认使用 `TurnstileTaskProxyless`（遵循官方 Standalone Turnstile 规范，仅传 `websiteURL` 与 `websiteKey`，不强传旧版 `userAgent`）；
+  - 若配置了 `proxy`（如 `http://user:pass@host:port` 或 `socks5://host:port`），自动切换为 `TurnstileTask` 并解析 `proxyType` / `proxyAddress` / `proxyPort` / `proxyLogin` / `proxyPassword`；
+- **轮询结果**：`POST https://api.2captcha.com/getTaskResult`
+  - 按官方建议每 `poll_interval`（默认 `5.0s`）轮询，直至 `status == "ready"` 提取 `solution.token` 与 `solution.userAgent`（返回 UA 时自动同步给 `/checkin` 请求保持指纹一致）；
+- **错误与计费处理**：
+  - `ERROR_KEY_DOES_NOT_EXIST` / `ERROR_ZERO_BALANCE` / `ERROR_IP_NOT_ALLOWED` → 立即返回 `ERROR` 不重试；
+  - `ERROR_NO_SLOT_AVAILABLE`（队列满）→ 自动退避重试，耗尽后返回 `FAILED`；
+  - `ERROR_CAPTCHA_UNSOLVABLE` → 返回 `FAILED`（2Captcha 官方自动退费）；
+  - 余额查询：`POST https://api.2captcha.com/getBalance`。
+
+### 4.2 NSLSolver API 兼容（`src/autosignin/providers/nslsolver.py`）
+
+- 同步单请求 `POST https://api.nslsolver.com/solve`（Header `X-API-Key`），支持 `type="turnstile"` 与带 `proxy` 的全页 `type="challenge"`（后者按需过盾并切同代理客户端回放 `cf_clearance`）；
+- 兼容保留顶层 `nslsolver:` 与 `options.nslsolver` 旧配置写法。
 
 ### 4.2 签到状态机
 
@@ -277,17 +264,19 @@
 
 - **隐私保护**：绝不将 `telegramId`、`userName`、`email`、`token`、`X-API-Key`、`api_key`、`embyId`、`url`、`userConnectionUrls`、`X-Telegram-Init-Data` 写入 `extra_info`、推送卡片或日志。
 - **配置项说明**：
-  - **推荐全局配置**（顶层 `nslsolver:`，所有账号/服务共享）：
+  - **推荐全局配置**（顶层 `captcha:`，所有账号/服务共享）：
     ```yaml
-    nslsolver:
-      api_key: "your-nslsolver-api-key"
-      # base_url: "https://api.nslsolver.com"
+    captcha:
+      provider: "2captcha"          # 可选: 2captcha（推荐）| nslsolver
+      api_key: "your-2captcha-api-key"
+      # base_url: ""                # 留空自动使用官方默认地址
       # timeout: 120
+      # poll_interval: 5.0          # 2captcha 轮询间隔（秒）
       # max_retries: 2
-      # proxy: ""  # 可选，仅全页 Cloudflare challenge 回退时需要
+      # proxy: ""                   # 可选：http://user:pass@host:port 或 socks5://host:port
     ```
   - **单服务局部覆盖（`options`）**：
     - `web_app_url` / `api_base`：覆盖默认 Mini App 与 API 基址；
     - `check_site_config`：默认 `true`，签前预查 `signInEnabled`；
     - `enrich_info`：默认 `true`，补查余额、会员等级与 Emby 到期时间（补查失败静默降级，不覆盖成功状态）；
-    - `nslsolver`：可选，支持直接填 API Key 字符串（如 `"your-key"`）或字典（`api_key` / `base_url` / `timeout` / `max_retries` / `proxy`）覆盖全局配置。
+    - `captcha`：可选，支持直接填 API Key 字符串或字典（`provider` / `api_key` / `base_url` / `timeout` / `poll_interval` / `max_retries` / `proxy`）覆盖全局配置（仍兼容旧版 `options.nslsolver`）。

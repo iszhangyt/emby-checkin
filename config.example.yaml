@@ -21,14 +21,16 @@ ai:
   model: "gemini-2.0-flash"
   timeout: 30
 
-# 全局默认 NSLSolver 打码服务配置（https://nslsolver.com，可选）
-# 用于求解 Cloudflare Turnstile 等人机验证；单个服务可在 options.nslsolver 中局部覆盖
-nslsolver:
-  api_key: ""                              # 填写 NSLSolver 控制台获取的 API Key（X-API-Key）
-  # base_url: "https://api.nslsolver.com"  # 可选：默认官方 API 地址
-  # timeout: 120                           # 可选：单次求解超时秒数（默认 120）
-  # max_retries: 2                         # 可选：遇 429/503/网络异常重试次数（默认 2）
-  # proxy: ""                              # 可选：仅全页 Cloudflare challenge 回退时需要（如 http://user:pass@host:port）
+# 全局默认打码服务配置（可选，支持 2captcha / nslsolver）
+# 用于求解 Cloudflare Turnstile 等人机验证；单个服务可在 options.captcha 中局部覆盖
+captcha:
+  provider: "2captcha"                     # 打码服务提供商：2captcha（默认）| nslsolver
+  api_key: ""                              # 填写对应平台控制台获取的 API Key
+  # base_url: ""                           # 可选：留空自动按 provider 使用官方默认 API 地址
+  # timeout: 120                           # 可选：单次求解总超时秒数（默认 120）
+  # poll_interval: 5.0                     # 可选：2captcha 轮询间隔秒数（官方建议 3~5s，默认 5.0）
+  # max_retries: 2                         # 可选：遇队列满/频控/临时故障重试次数（默认 2）
+  # proxy: ""                              # 可选：如 http://user:pass@host:port 或 socks5://host:port
 
 # Telegram 生态签到配置（如仅使用纯 HTTP 外部服务，可省略整个 telegram 段）
 telegram:
@@ -105,12 +107,14 @@ telegram:
           handler: "bocchi"
           bot_username: "Bocchi_the_Roc_bot"
           enabled: true
-          # 站点签到启用嵌入式 Cloudflare Turnstile v2，默认复用顶层 nslsolver.api_key；
-          # 也可在 options.nslsolver 中单独指定或覆盖（支持直接填 API Key 字符串或字典）：
+          # 站点签到启用嵌入式 Cloudflare Turnstile v2，默认复用顶层 captcha 配置（推荐 2captcha）；
+          # 也可在 options.captcha 中单独指定或覆盖（支持直接填 API Key 字符串或字典）：
           # options:
           #   check_site_config: true              # 签到前预查站点 signInEnabled 开关
           #   enrich_info: true                    # 补查 STARRY 余额、会员等级与 Emby 到期时间
-          #   nslsolver: "your-nslsolver-api-key"  # 简写 API Key，或使用字典覆盖 base_url/timeout/proxy
+          #   captcha:
+          #     provider: "2captcha"               # 可选: 2captcha | nslsolver
+          #     api_key: "your-2captcha-api-key"
 
         # 8. 直接命令签到型（BaseTelegramHandler + /traffic 后置流量补查）
         - name: "iKuuuuVPN"

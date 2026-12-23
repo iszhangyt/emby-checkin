@@ -26,6 +26,8 @@ src/autosignin/
 ├── providers/
 │   ├── media.py                 # 图片 MIME 魔数识别 + GIF/MP4 帧稳定性掩码暗化合成
 │   ├── vision.py                # VisionRecognizer 抽象接口 + OpenAI 兼容实现
+│   ├── captcha.py               # CaptchaSolver 多打码商统一抽象与工厂（2captcha / nslsolver）
+│   ├── twocaptcha.py            # 2Captcha API v2 异步客户端（TurnstileTaskProxyless / TurnstileTask）
 │   └── nslsolver.py             # NSLSolver 异步 HTTP API 客户端（Turnstile / Challenge 求解）
 ├── notifiers/
 │   ├── base.py                  # BaseNotifier 多渠道推送抽象
@@ -63,7 +65,7 @@ src/autosignin/
 | `zzm` | 这只猫 Emby | `@zzmeb_bot` | 双通道组合（Bot 面板算术验证 + Mini App Cookie API） | 猫币 | 否（文档：`doc/zzm.md`） |
 | `lanerc` | Lanerc | 外部 HTTP | `BaseHttpHandler`（每日 3 次 × 5 金币，间隔 40s） | 金币 | 否（文档：`doc/lanerc.md`） |
 | `2dfan` | 2DFan | 外部 HTTP | `BaseHttpHandler`（HMAC 签名 Cookie 直签 / 账密回退 + `/api/users/{id}` 补查） | 积分 | 否（文档：`doc/2dfan.md`） |
-| `bocchi` | 結束バンド Emby | `@Bocchi_the_Roc_bot` | `MiniAppApiFlow` + NSLSolver Turnstile 求解 + 余额/到期补查 | STARRY | 否（`custom_captcha` 时可复用 AI；文档：`doc/bocchi.md`） |
+| `bocchi` | 結束バンド Emby | `@Bocchi_the_Roc_bot` | `MiniAppApiFlow` + 通用打码服务（2Captcha / NSLSolver）Turnstile 求解 + 余额/到期补查 | STARRY | 否（`custom_captcha` 时可复用 AI；文档：`doc/bocchi.md`） |
 | `iKuuuuVPN` | iKuuuuVPN | `@iKuuuu_VPN_bot` | 直接命令签到（`BaseTelegramHandler`）+ `/traffic` 流量补查 | MB | 否（文档：`doc/iKuuuuVPN.md`） |
 
 > 注：旧版中的 `shrek` 和 `tanhua` 服务已按要求下线移除；原 `tanhua` 的 GIF/MP4 帧稳定性掩码合成算法与防空串选项匹配能力已分别沉淀至 `providers/media.py` 与 `core/matcher.py`，可供后续动态验证码服务直接复用。

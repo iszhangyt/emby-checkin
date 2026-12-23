@@ -23,7 +23,7 @@ from ..core.http_client import RetryAsyncClient
 from ..core.registry import discover_plugins, get_notifier_class, get_service_handler
 from ..core.result import CheckinReport, CheckinResult, CheckinStatus
 from ..flows.base import BaseHttpHandler, BaseTelegramHandler
-from ..providers.nslsolver import create_nslsolver_client
+from ..providers.captcha import create_captcha_solver
 from ..providers.vision import create_vision_recognizer
 
 logger = logging.getLogger(__name__)
@@ -223,8 +223,8 @@ class CheckinEngine:
                 fallback_timeout=self.config.settings.timeout,
                 max_retries=self.config.settings.http_retries,
             )
-            nsl_cfg = self.config.resolve_nslsolver_config(service.options)
-            nslsolver = create_nslsolver_client(nsl_cfg, http_client=shared_http)
+            captcha_cfg = self.config.resolve_captcha_config(service.options)
+            captcha_solver = create_captcha_solver(captcha_cfg, http_client=shared_http)
             session = client.open_bot_session(
                 service.bot_username,
                 default_timeout=self.config.settings.timeout,
@@ -234,7 +234,7 @@ class CheckinEngine:
                 service_config=service,
                 account_name=account.name,
                 vision=vision,
-                nslsolver=nslsolver,
+                captcha_solver=captcha_solver,
                 http_client=shared_http,
                 timeout=self.config.settings.timeout,
             )
@@ -299,12 +299,12 @@ class CheckinEngine:
             )
 
         try:
-            nsl_cfg = self.config.resolve_nslsolver_config(service.options)
-            nslsolver = create_nslsolver_client(nsl_cfg, http_client=shared_http)
+            captcha_cfg = self.config.resolve_captcha_config(service.options)
+            captcha_solver = create_captcha_solver(captcha_cfg, http_client=shared_http)
             handler = handler_cls(
                 service_config=service,
                 http_client=shared_http,
-                nslsolver=nslsolver,
+                captcha_solver=captcha_solver,
                 timeout=self.config.settings.timeout,
             )
             logger.info("开始签到 [HTTP]: %s", service.name)
