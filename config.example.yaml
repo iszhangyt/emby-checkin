@@ -21,6 +21,15 @@ ai:
   model: "gemini-2.0-flash"
   timeout: 30
 
+# 全局默认 NSLSolver 打码服务配置（https://nslsolver.com，可选）
+# 用于求解 Cloudflare Turnstile 等人机验证；单个服务可在 options.nslsolver 中局部覆盖
+nslsolver:
+  api_key: ""                              # 填写 NSLSolver 控制台获取的 API Key（X-API-Key）
+  # base_url: "https://api.nslsolver.com"  # 可选：默认官方 API 地址
+  # timeout: 120                           # 可选：单次求解超时秒数（默认 120）
+  # max_retries: 2                         # 可选：遇 429/503/网络异常重试次数（默认 2）
+  # proxy: ""                              # 可选：仅全页 Cloudflare challenge 回退时需要（如 http://user:pass@host:port）
+
 # Telegram 生态签到配置（如仅使用纯 HTTP 外部服务，可省略整个 telegram 段）
 telegram:
   # 在 https://my.telegram.org 创建应用获取
@@ -96,20 +105,12 @@ telegram:
           handler: "bocchi"
           bot_username: "Bocchi_the_Roc_bot"
           enabled: true
-          # 站点签到启用嵌入式 Cloudflare Turnstile v2，配合 ZFC-Digital/cf-clearance-scraper 求解：
+          # 站点签到启用嵌入式 Cloudflare Turnstile v2，默认复用顶层 nslsolver.api_key；
+          # 也可在 options.nslsolver 中单独指定或覆盖（支持直接填 API Key 字符串或字典）：
           # options:
-          #   check_site_config: true                      # 签到前预查站点 signInEnabled 开关
-          #   enrich_info: true                            # 补查 STARRY 余额、会员等级与 Emby 到期时间
-          #   cf_clearance_scraper: "http://127.0.0.1:3000" # 简写地址，或使用下方完整字典配置：
-          #   # cf_clearance_scraper:
-          #   #   url: "http://127.0.0.1:3000"
-          #   #   auth_token: ""                           # 可选：服务端配置了 authToken 环境变量时填写
-          #   #   timeout: 70                              # 可选：单次求解超时秒数（默认 70）
-          #   #   proxy:                                   # 可选：透传给 cf-clearance-scraper 的代理
-          #   #     host: "127.0.0.1"
-          #   #     port: 7890
-          #   #     username: ""
-          #   #     password: ""
+          #   check_site_config: true              # 签到前预查站点 signInEnabled 开关
+          #   enrich_info: true                    # 补查 STARRY 余额、会员等级与 Emby 到期时间
+          #   nslsolver: "your-nslsolver-api-key"  # 简写 API Key，或使用字典覆盖 base_url/timeout/proxy
 
         # 8. 直接命令签到型（BaseTelegramHandler + /traffic 后置流量补查）
         - name: "iKuuuuVPN"

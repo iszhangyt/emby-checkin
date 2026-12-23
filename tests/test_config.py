@@ -77,9 +77,16 @@ def test_load_pure_external_config_without_telegram(tmp_path: Path) -> None:
     cfg_file = tmp_path / "external.yaml"
     cfg_file.write_text(
         """
+nslsolver:
+  api_key: "global-nsl-key"
+  base_url: "https://api.nslsolver.com/solve/"
+  timeout: 90
+
 external_services:
   - name: "独立签到"
     handler: "demo_http"
+    options:
+      nslsolver: "override-nsl-key"
 """,
         encoding="utf-8",
     )
@@ -87,6 +94,11 @@ external_services:
     cfg = load_config(cfg_file)
     assert cfg.telegram is None
     assert len(cfg.external_services) == 1
+    assert cfg.nslsolver.api_key == "global-nsl-key"
+    assert cfg.nslsolver.base_url == "https://api.nslsolver.com"
+    resolved = cfg.resolve_nslsolver_config(cfg.external_services[0].options)
+    assert resolved.api_key == "override-nsl-key"
+    assert resolved.timeout == 90
 
 
 def test_missing_config_file_raises(tmp_path: Path) -> None:
@@ -131,6 +143,14 @@ telegram:
             ai:
               timeout: -5
 """,  # 单服务 options.ai 非法参数启动期即报错
+        """
+nslsolver:
+  api_key: "k"
+  base_url: "https://"
+external_services:
+  - name: "S"
+    handler: "h"
+""",  # nslsolver.base_url 缺少主机名启动期即报错
     ],
 )
 def test_invalid_configs_raise_config_error(tmp_path: Path, yaml_content: str) -> None:

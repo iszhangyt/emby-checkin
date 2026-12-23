@@ -10,11 +10,11 @@
 | 机器人简介 | `安卓手机，安卓电脑，安卓人` |
 | Mini App / API 基址 | `https://mambo-hachimi.biliblili.uk`（Mini App 路径 `/telegram-miniapp`，API 前缀 `/api`） |
 | 所属交互模式 | Telegram Mini App 认证 + HTTP API + Cloudflare Turnstile v2（`MiniAppApiFlow`） |
-| 人机验证方案 | `ZFC-Digital/cf-clearance-scraper`（`turnstile-min` 求解嵌入式 Turnstile；全页 5 秒盾按需回退 `waf-session`） |
+| 人机验证方案 | **NSLSolver API**（`POST https://api.nslsolver.com/solve`，原生 `httpx` 集成，零额外 SDK 依赖） |
 | 是否需要 AI | 默认否（仅当站点将 `checkin` 切换为 `custom_captcha` 时复用框架 `VisionRecognizer`） |
 | 积分单位 | `STARRY`（支持两位小数，前端默认兜底文案 `RCoin`，实测由后端下发 `STARRY`） |
 | 签到奖励区间 | `0.9 ~ 5 STARRY`（来自 `GET /api/settings/site/public`：`signInMinAmount` / `signInMaxAmount`） |
-| 探测日期 | 2026-12-14（全链路现网实测闭环：Bot 命令与历史摸底、Mini App 源码分析、全量只读接口、UA 拦截对比、`cf-clearance-scraper` `turnstile-min` 与 `waf-session` 实测、首次签到成功、余额同步、已签到状态、重复签到回包与无 Bot 私聊推送均已现场验证） |
+| 探测与更新日期 | 2026-12-14 完成全链路现网实测闭环；2026-12-23 将 Turnstile 求解由自建服务切换为 NSLSolver 托管打码 API |
 
 ---
 
@@ -34,9 +34,9 @@
 | `RequestWebView` | Mini App 静默鉴权 | 无需发送 `/sign`，直接以 `url="https://mambo-hachimi.biliblili.uk/telegram-miniapp"`（`from_bot_menu=False`）即可获取有效的 `tgWebAppData`（`initData`） | **签到核心入口（不产生聊天未读）** |
 
 > **关键现网行为特征**：
-> 1. 站点前端受 WAF 规则保护：**默认 `python-httpx` UA 访问 `/`、`/telegram-miniapp`、`/api/*` 均会返回 HTTP 403 自定义拦截页（`<title>访问已被拦截</title>`，`cf-mitigated=None`）**；携带标准桌面浏览器 `User-Agent` 后全部直连返回 HTTP 200，日常访问**无需**经过 `cf-clearance-scraper`；
+> 1. 站点前端受 WAF 规则保护：**默认 `python-httpx` UA 访问 `/`、`/telegram-miniapp`、`/api/*` 均会返回 HTTP 403 自定义拦截页（`<title>访问已被拦截</title>`，`cf-mitigated=None`）**；携带标准桌面浏览器 `User-Agent` 后全部直连返回 HTTP 200，日常查询**无需**调用打码服务；
 > 2. `Bot` 的 `menu_button` 为 `None`，调用 `RequestWebView` 时设置 `from_bot_menu=False` 即可拿到有效 `tgWebAppData`；
-> 3. 经 2026-12-14 现场签到实测确认，签到成功后 `@Bocchi_the_Roc_bot` **不会**主动向 Telegram 私聊推送通知消息，因此处理器保持 `mark_read_on_finish = False`。
+> 3. 经现网签到实测确认，签到成功后 `@Bocchi_the_Roc_bot` **不会**主动向 Telegram 私聊推送通知消息，因此处理器保持 `mark_read_on_finish = False`。
 
 ---
 
@@ -72,32 +72,50 @@
 
 ---
 
-## 4. `cf-clearance-scraper` 协议对齐与签到状态机
+## 4. NSLSolver 协议对齐与签到状态机
 
-### 4.1 `ZFC-Digital/cf-clearance-scraper` 接口契约（已对照源码与现网实测确认）
+### 4.1 NSLSolver API 契约（已对照官方 Python SDK 源码 `NSLSolver/NSLSolver-SDK-Python`）
 
-- **唯一端点**：`POST <url>/cf-clearance-scraper`
-- **请求体 Schema**（服务端使用 AJV 强校验且 `additionalProperties: false`，严禁传多余字段）：
-  - `mode`（必填）：`"turnstile-min"` 或 `"waf-session"`
-  - `url`（必填）：目标页面完整 URL（`https://mambo-hachimi.biliblili.uk/telegram-miniapp`）
-  - `siteKey`（`turnstile-min` 必填）：从 `/api/settings/verification/public` 实时读取（当前为 `0x4AAAAAAB5_0tUcL7Homqv5`）
-  - `authToken`（可选）：当服务端设置了环境变量 `authToken` 时透传，不匹配返回 `HTTP 401`
-  - `proxy`（可选）：`{"host": "...", "port": 7890, "username": "...", "password": "..."}`（`port` 必须为整数）
-- **响应与错误处理**：
-  - `turnstile-min` 成功：`HTTP 200`，`{"token": "1.***...", "code": 200}`（长度 `>= 10`，实测耗时 `8.3s ~ 8.9s`，跨 IP 提交直接通过校验）；
-  - `waf-session` 成功：`HTTP 200`，`{"cookies": [{"name", "value", ...}], "headers": {"user-agent", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "accept-language", ...}, "code": 200}`（注意服务端 `findAcceptLanguage` 失败时 `accept-language` 可能为 `null`，客户端必须过滤非字符串值，并跳过仅导航用的 `upgrade-insecure-requests`）；
-  - 异常状态码：`400`（参数校验失败）、`401`（`authToken` 无效）、`429`（`browserLimit` 并发已满）、`500`（超时或浏览器未就绪；当服务端内部 reject 字符串时响应体仅含 `{"code": 500}` 而无 `message`，客户端需做兜底说明）。
+框架通过 `src/autosignin/providers/nslsolver.py` 直接复用项目内置异步 `httpx` 客户端调用 REST API，无需安装依赖 `requests` / `aiohttp` 的第三方 SDK：
+
+- **端点**：`POST https://api.nslsolver.com/solve`（同步直出结果，无需任务轮询）；余额查询 `GET /balance`
+- **认证请求头**：`X-API-Key: <api_key>`、`Content-Type: application/json`
+- **Turnstile 求解请求体**：
+  ```json
+  {
+    "type": "turnstile",
+    "site_key": "0x4AAAAAAB5_0tUcL7Homqv5",
+    "url": "https://mambo-hachimi.biliblili.uk/telegram-miniapp"
+  }
+  ```
+  - 成功响应（HTTP 200）：`{"token": "0.***...", "cost": 0.0008, "solve_time_ms": 250, "type": "turnstile"}`
+- **Cloudflare 全页质询回退请求体（可选，仅在配置了 `nslsolver.proxy` 且遇到 403/503 CF 质询页时按需触发）**：
+  ```json
+  {
+    "type": "challenge",
+    "url": "https://mambo-hachimi.biliblili.uk/telegram-miniapp",
+    "proxy": "http://user:pass@host:port",
+    "user_agent": "Mozilla/5.0 ..."
+  }
+  ```
+  - 成功响应（HTTP 200）：`{"cookies": {"cf_clearance": "..."}, "user_agent": "Mozilla/5.0 ...", "cost": 0.001}`
+- **HTTP 状态码处理与计费策略**：
+  - `400`（参数/求解失败，不扣费）→ 立即返回 `FAILED`（不重试）
+  - `401`（API Key 无效）→ 立即返回 `ERROR`（不重试）
+  - `402`（余额不足）→ 立即返回 `ERROR`（不重试）
+  - `403`（验证类型无权调用或达限额）→ 立即返回 `ERROR`（不重试）
+  - `429`（频控）与 `503`（服务暂不可用，不扣费）→ 自动指数退避重试（默认最多 2 次），耗尽后返回 `FAILED`
+  - 请求超时 → 返回 `TIMEOUT`
 
 ### 4.2 签到状态机
 
 1. **获取 Mini App 凭证**：通过 `BotSession.request_web_app_init_data("https://mambo-hachimi.biliblili.uk/telegram-miniapp", from_bot_menu=False)` 获取 `initData`。失败返回 `ERROR`。
-2. **直连查询今日签到状态**：使用桌面 Chrome UA 直连调用 `GET /api/telegram-miniapp/checkin/status`（仅在命中全页 Cloudflare 403/503 质询页时按需触发一次 `waf-session` 回退）：
-   - 超时 → `TIMEOUT`；HTTP 401 / 403 / 429 → `FAILED`；
-   - 若 `success == true` 且 `hasCheckedInToday == true` → 直接返回 `ALREADY_SIGNED`（全程零调用 `cf-clearance-scraper`），携带 `今日已获`（`amount`）、`签到时间`（`checkInTime` 本地时间），并补查 `auth` 与 `emby-accounts`（补查失败静默降级）。
-3. **可选预检站点签到开关**：直连 `GET /api/settings/site/public`（默认开启，可由 `options.check_site_config: false` 关闭）。若 `signInEnabled` 明确为 `false`，直接返回 `FAILED("站点暂未开放签到")`。
+2. **直连查询今日签到状态**：使用桌面 Chrome UA 直连调用 `GET /api/telegram-miniapp/checkin/status`（入口与 `finally` 均清理该域名 Cookie，避免多账号串号）：
+   - 若 `success == true` 且 `hasCheckedInToday == true` → 直接返回 `ALREADY_SIGNED`（**零调用 NSLSolver、零扣费**），携带 `今日已获`（`amount`）、`签到时间`（`checkInTime` 本地时间），并补查 `auth` 与 `emby-accounts`（补查失败静默降级）。
+3. **可选预检站点签到开关**：直连 `GET /api/settings/site/public`（默认开启，可由 `options.check_site_config: false` 关闭）。若 `signInEnabled` 明确为 `false`，直接返回 `FAILED("站点暂未开放签到")`（不调用打码）。
 4. **动态识别并完成人机验证**：直连 `GET /api/settings/verification/public` 读取 `checkin` 策略：
    - `enabled == false` 或 `type == "none"`：无需 `verificationToken`，直接进入步骤 5；
-   - `type == "cloudflare_turnstile_v2"`（或 `v3`）：调用 `cf-clearance-scraper` (`mode="turnstile-min"`) 获取一次性 `token`；未配置 `options.cf_clearance_scraper` 时返回明确 `FAILED`；
+   - `type == "cloudflare_turnstile_v2"`（或 `v3`）：调用 `NSLSolverClient.solve_turnstile(site_key, url)` 获取一次性 `token`；未配置 API Key 时返回明确 `FAILED`；
    - `type == "custom_captcha"`：调用 `/api/captcha/generate?action=checkin` + 框架 `VisionRecognizer` + `/api/captcha/verify` 换取 `sessionId`；
    - 其他未支持类型 → 返回 `FAILED`。
 5. **执行签到**：调用 `POST /api/telegram-miniapp/checkin`（`retry_on_status=False`，Body 为 `{"verificationToken": token}` 或 `{}`）：
@@ -109,7 +127,7 @@
 
 ---
 
-## 5. 各状态真实响应样本（已脱敏，全部来自 2026-12-14 现场实测）
+## 5. 各状态真实响应样本（已脱敏，全部来自现网实测）
 
 ### 5.1 签到状态查询 `GET /api/telegram-miniapp/checkin/status`
 
@@ -257,13 +275,19 @@
 | `extra_info["到期"]` | `POST /api/telegram-miniapp/emby-accounts` 的 `accounts[0].activateTo`（UTC 转本地 `YYYY-MM-DD HH:MM`） | 已过期展示 `已过期` |
 | `extra_info["Emby"]` | 当账号未激活或 `status != "normal"` 时填入具体异常状态 | 正常激活时不赘述 |
 
-- **隐私保护**：绝不将 `telegramId`、`userName`、`email`、`token`、`authToken`、`embyId`、`url`、`userConnectionUrls`、`X-Telegram-Init-Data` 写入 `extra_info`、推送卡片或日志。
-- **配置项（`options`）**：
-  - `web_app_url` / `api_base`：覆盖默认 Mini App 与 API 基址；
-  - `check_site_config`：默认 `true`，签前预查 `signInEnabled`；
-  - `enrich_info`：默认 `true`，补查余额、会员等级与 Emby 到期时间（补查失败静默降级，不覆盖成功状态）；
-  - `cf_clearance_scraper`：支持**字符串简写**（如 `"http://2.26.201.173:3000"`）或**完整字典**：
-    - `url`：服务基址或完整 `/cf-clearance-scraper` 端点；
-    - `auth_token`：可选，服务端开启 `authToken` 环境变量时填写；
-    - `timeout`：可选，单次请求超时秒数（默认 `70`，覆盖服务端默认 `60s` 超时）；
-    - `proxy`：可选，透传给服务端的代理对象（`host` / 整数 `port` / 可选 `username` / `password`）。
+- **隐私保护**：绝不将 `telegramId`、`userName`、`email`、`token`、`X-API-Key`、`api_key`、`embyId`、`url`、`userConnectionUrls`、`X-Telegram-Init-Data` 写入 `extra_info`、推送卡片或日志。
+- **配置项说明**：
+  - **推荐全局配置**（顶层 `nslsolver:`，所有账号/服务共享）：
+    ```yaml
+    nslsolver:
+      api_key: "your-nslsolver-api-key"
+      # base_url: "https://api.nslsolver.com"
+      # timeout: 120
+      # max_retries: 2
+      # proxy: ""  # 可选，仅全页 Cloudflare challenge 回退时需要
+    ```
+  - **单服务局部覆盖（`options`）**：
+    - `web_app_url` / `api_base`：覆盖默认 Mini App 与 API 基址；
+    - `check_site_config`：默认 `true`，签前预查 `signInEnabled`；
+    - `enrich_info`：默认 `true`，补查余额、会员等级与 Emby 到期时间（补查失败静默降级，不覆盖成功状态）；
+    - `nslsolver`：可选，支持直接填 API Key 字符串（如 `"your-key"`）或字典（`api_key` / `base_url` / `timeout` / `max_retries` / `proxy`）覆盖全局配置。

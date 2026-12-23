@@ -94,6 +94,7 @@ class RetryAsyncClient:
         url: str,
         *,
         retry_on_status: bool = True,
+        retry_on_error: bool = True,
         **kwargs: Any,
     ) -> httpx.Response:
         """
@@ -103,6 +104,7 @@ class RetryAsyncClient:
             method: HTTP 方法（GET/POST 等）
             url: 请求目标地址
             retry_on_status: 是否对 408/429/5xx 状态码进行重试
+            retry_on_error: 是否对超时与网络传输异常进行重试
             **kwargs: 透传给 httpx.AsyncClient.request 的其他参数
         """
         owns_client = self._client is None
@@ -136,7 +138,7 @@ class RetryAsyncClient:
                     return response
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
                     last_exc = exc
-                    if attempt >= self.max_retries:
+                    if not retry_on_error or attempt >= self.max_retries:
                         raise
                     delay = self.backoff_base * (2**attempt)
                     logger.warning(

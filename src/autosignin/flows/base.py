@@ -15,6 +15,7 @@ from ..core.config import ExternalServiceConfig, TelegramServiceConfig
 from ..core.http_client import RetryAsyncClient
 from ..core.matcher import truncate_text
 from ..core.result import CheckinResult, CheckinStatus
+from ..providers.nslsolver import NSLSolverClient
 from ..providers.vision import VisionRecognizer
 
 
@@ -144,6 +145,7 @@ class BaseTelegramHandler(BaseCheckinHandler, ABC):
         account_name: str,
         *,
         vision: Optional[VisionRecognizer] = None,
+        nslsolver: Optional[NSLSolverClient] = None,
         http_client: Optional[RetryAsyncClient] = None,
         timeout: int = 30,
     ):
@@ -156,6 +158,7 @@ class BaseTelegramHandler(BaseCheckinHandler, ABC):
         self.session = session
         self.service_config = service_config
         self.vision = vision
+        self.nslsolver = nslsolver
         self.http = http_client or RetryAsyncClient(timeout=timeout)
 
     @property
@@ -204,6 +207,7 @@ class BaseHttpHandler(BaseCheckinHandler, ABC):
         http_client: RetryAsyncClient,
         *,
         account_name: str = "独立任务",
+        nslsolver: Optional[NSLSolverClient] = None,
         timeout: int = 30,
     ):
         super().__init__(
@@ -214,3 +218,4 @@ class BaseHttpHandler(BaseCheckinHandler, ABC):
         )
         self.service_config = service_config
         self.http = http_client
+        self.nslsolver = nslsolver

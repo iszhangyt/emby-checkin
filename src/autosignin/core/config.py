@@ -11,6 +11,8 @@ from typing import Any, Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .utils import is_valid_http_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,6 +81,63 @@ class AIConfig(BaseModel):
     def effective_timeout(self, fallback_timeout: int) -> int:
         """获取实际生效的超时时间"""
         return self.timeout if self.timeout is not None else fallback_timeout
+
+
+class NSLSolverConfig(BaseModel):
+    """NSLSolver 打码服务配置（支持全局默认 + 单服务局部覆盖）"""
+
+    api_key: str = Field(default="", description="NSLSolver API 密钥 (X-API-Key)")
+    base_url: str = Field(default="https://api.nslsolver.com", description="API 基础地址")
+    timeout: int = Field(default=120, ge=5, le=300, description="单次求解超时时间（秒）")
+    max_retries: int = Field(default=2, ge=0, le=5, description="遇到 429/503/传输异常时的最大重试次数")
+    proxy: str = Field(default="", description="可选代理地址（仅 challenge 全页盾模式需要）")
+
+    @field_validator("api_key", "proxy", mode="before")
+    @classmethod
+    def _strip_fields(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("base_url", mode="before")
+    @classmethod
+    def _normalize_base_url(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip().rstrip("/")
+            if not cleaned:
+                return "https://api.nslsolver.com"
+            if cleaned.endswith("/solve"):
+                cleaned = cleaned[: -len("/solve")]
+            if not is_valid_http_url(cleaned):
+                raise ValueError("nslsolver.base_url 必须是包含协议与主机名的有效 HTTP/HTTPS URL")
+            return cleaned
+        return value
+
+    def merge_override(self, override: Any) -> "NSLSolverConfig":
+        """
+        将单服务级 options.nslsolver 合并到当前全局配置上
+
+        支持两种写法：
+        1. 字符串简写：视为覆盖 api_key；
+        2. 字典映射：覆盖 api_key / base_url / timeout / max_retries / proxy。
+        """
+        if override is None or (isinstance(override, str) and not override.strip()):
+            return self
+        if isinstance(override, str):
+            override_dict: dict[str, Any] = {"api_key": override.strip()}
+        elif isinstance(override, dict):
+            override_dict = override
+        else:
+            raise ConfigError("服务配置中的 options.nslsolver 必须是字符串（API Key）或字典映射类型")
+
+        merged = self.model_dump()
+        for key, value in override_dict.items():
+            if value is not None:
+                merged[key] = value
+        try:
+            return NSLSolverConfig.model_validate(merged)
+        except ValidationError as exc:
+            raise ConfigError(_format_validation_error(exc)) from exc
 
 
 class TelegramServiceConfig(BaseModel):
@@ -195,6 +254,7 @@ class AppConfig(BaseModel):
 
     settings: SettingsConfig = Field(default_factory=SettingsConfig)
     ai: AIConfig = Field(default_factory=AIConfig)
+    nslsolver: NSLSolverConfig = Field(default_factory=NSLSolverConfig)
     telegram: Optional[TelegramConfig] = Field(default=None)
     external_services: list[ExternalServiceConfig] = Field(default_factory=list)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
@@ -206,12 +266,17 @@ class AppConfig(BaseModel):
         if not has_tg_accounts and not has_external:
             raise ValueError("配置文件中至少需要配置一个 Telegram 账号或一个外部签到服务")
 
-        # 启动阶段即预校验所有服务的 options.ai 局部覆盖，避免运行到一半才报错
+        # 启动阶段即预校验所有服务的 options.ai 与 options.nslsolver 局部覆盖，避免运行到一半才报错
         if self.telegram:
             for account in self.telegram.accounts:
                 for service in account.services:
                     if "ai" in service.options and service.options["ai"] is not None:
                         self.ai.merge_override(service.options["ai"])
+                    if "nslsolver" in service.options and service.options["nslsolver"] is not None:
+                        self.nslsolver.merge_override(service.options["nslsolver"])
+        for ext_service in self.external_services:
+            if "nslsolver" in ext_service.options and ext_service.options["nslsolver"] is not None:
+                self.nslsolver.merge_override(ext_service.options["nslsolver"])
         return self
 
     def resolve_ai_config(self, service_options: dict[str, Any]) -> AIConfig:
@@ -220,6 +285,13 @@ class AppConfig(BaseModel):
         """
         override = service_options.get("ai")
         return self.ai.merge_override(override)
+
+    def resolve_nslsolver_config(self, service_options: dict[str, Any]) -> NSLSolverConfig:
+        """
+        解析单个服务最终生效的 NSLSolver 配置（全局默认 + 局部覆盖）
+        """
+        override = service_options.get("nslsolver")
+        return self.nslsolver.merge_override(override)
 
 
 def _format_validation_error(exc: ValidationError) -> str:

@@ -12,14 +12,14 @@
    - 可选预查 GET /api/settings/site/public 确认 signInEnabled 开关；
    - 查询 GET /api/settings/verification/public 确认 checkin 动作的人机验证策略：
      * none / 未启用：直接提交签到；
-     * cloudflare_turnstile_v2：调用 cf-clearance-scraper (mode="turnstile-min") 获取 token；
+     * cloudflare_turnstile_v2：调用 NSLSolver API (type="turnstile") 获取一次性 token；
      * custom_captcha：调用图形验证码接口并复用框架 AI 视觉识别完成校验；
    - 调用 POST /api/telegram-miniapp/checkin 提交签到（禁用状态码自动重试）；
 4. 签到成功或已签到后，按需补查 POST /api/telegram-miniapp/auth 与
    POST /api/telegram-miniapp/emby-accounts 更新最新 STARRY 余额、会员等级与 Emby 到期时间
    （补查失败静默降级，绝不影响主签到结果）；
-5. 日常全链路使用桌面 Chrome UA 直连，仅在实际触发全页 Cloudflare 质询页（403/503）时，
-   按需调用 cf-clearance-scraper (mode="waf-session") 获取 cf_clearance 与浏览器头后重试一次。
+5. 日常全链路使用桌面 Chrome UA 直连，仅在实际触发全页 Cloudflare 质询页（403/503）
+   且已配置 nslsolver.proxy 时，按需调用 NSLSolver (type="challenge") 获取 cf_clearance 后重试一次。
 """
 import base64
 from datetime import datetime, timezone
@@ -30,28 +30,35 @@ from urllib.parse import parse_qs
 
 import httpx
 
+from ...core.config import ConfigError, NSLSolverConfig
 from ...core.matcher import truncate_text
 from ...core.registry import register_service
 from ...core.result import CheckinResult
 from ...core.utils import extract_origin, is_valid_http_url, parse_bool, safe_int
 from ...flows.miniapp_api import MiniAppApiFlow
+from ...providers.nslsolver import (
+    NSLSolverAuthError,
+    NSLSolverBackendError,
+    NSLSolverBalanceError,
+    NSLSolverError,
+    NSLSolverForbiddenError,
+    NSLSolverRateLimitError,
+    NSLSolverSolveError,
+    NSLSolverTimeoutError,
+    create_nslsolver_client,
+)
 
 # 规范化 ISO 8601 小数秒，兼容 Python 3.10+ fromisoformat
 _ISO_FRACTION_RE = re.compile(r"(\.\d+)(?=(?:[zZ]|[+-]\d{2}:\d{2})?$)")
 # 识别“今日已签到”语义的兜底模式
 _ALREADY_PATTERNS = ("已签到", "已经签到", "重复签到", "already checked in", "already signed")
-# 从 cf-clearance-scraper waf-session 响应 headers 中安全透传的指纹头（跳过 null 与仅导航头）
-_WAF_PASSTHROUGH_HEADERS = (
-    "sec-ch-ua",
-    "sec-ch-ua-mobile",
-    "sec-ch-ua-platform",
-    "accept-language",
-)
 # 序列化未知响应或错误摘要时必须脱敏的敏感字段名
 _SENSITIVE_KEYS = frozenset({
     "password",
     "token",
     "authtoken",
+    "x-api-key",
+    "api_key",
     "email",
     "telegramid",
     "tgid",
@@ -115,23 +122,28 @@ class BocchiHandler(MiniAppApiFlow):
             if not has_custom_web_app:
                 self.web_app_url = f"{custom_api_base}/telegram-miniapp"
 
-        # 解析 ZFC-Digital/cf-clearance-scraper 配置（支持字符串地址或完整字典）
-        (
-            self.scraper_endpoint,
-            self.scraper_auth_token,
-            self.scraper_proxy,
-            self.scraper_timeout,
-            self._scraper_config_error,
-            proxy_warn,
-        ) = _parse_scraper_options(self.options.get("cf_clearance_scraper"))
-        if proxy_warn:
-            self.logger.warning("%s", proxy_warn)
+        # 若外部未通过引擎注入 nslsolver（例如单测或独立调用），自动从 options.nslsolver 构造
+        self._nslsolver_config_error: str = ""
+        if self.nslsolver is None and "nslsolver" in self.options and self.options["nslsolver"] is not None:
+            try:
+                nsl_cfg = NSLSolverConfig().merge_override(self.options["nslsolver"])
+                self.nslsolver = create_nslsolver_client(nsl_cfg, http_client=self.http)
+            except ConfigError as exc:
+                self._nslsolver_config_error = str(exc)
 
         # 运行期内按需过全页 CF 盾获取到的临时会话（平时全直连，绝不主动预热）
         self._cf_cookie_header: str = ""
         self._active_user_agent: str = self.user_agent
-        self._waf_extra_headers: dict[str, str] = {}
         self._waf_clearance_attempted: bool = False
+        self._proxy_client: Optional[httpx.AsyncClient] = None
+
+    def _clean_web_app_url(self) -> str:
+        """返回剥离 #fragment 后的规范页面 URL（用于 Referer 与 NSLSolver 请求）"""
+        return self.web_app_url.split("#", 1)[0]
+
+    def _can_fallback_challenge(self) -> bool:
+        """NSLSolver challenge 模式强制要求 proxy，仅在配置了有效 proxy 时启用按需回退"""
+        return self.nslsolver is not None and bool(self.nslsolver.proxy)
 
     def _build_headers(
         self,
@@ -139,14 +151,14 @@ class BocchiHandler(MiniAppApiFlow):
         *,
         is_json: bool = False,
     ) -> dict[str, str]:
-        origin = extract_origin(self.web_app_url) or self.api_base
+        clean_url = self._clean_web_app_url()
+        origin = extract_origin(clean_url) or self.api_base
         headers = {
             "Accept": "application/json, text/plain, */*",
-            "Referer": self.web_app_url,
+            "Referer": clean_url,
             "Origin": origin,
             "User-Agent": self._active_user_agent,
         }
-        headers.update(self._waf_extra_headers)
         if init_data:
             headers["X-Telegram-Init-Data"] = init_data
         if is_json:
@@ -155,25 +167,6 @@ class BocchiHandler(MiniAppApiFlow):
             headers["Cookie"] = self._cf_cookie_header
         return headers
 
-    def _build_scraper_payload(
-        self,
-        mode: str,
-        *,
-        site_key: Optional[str] = None,
-    ) -> dict[str, Any]:
-        """严格按 ZFC-Digital/cf-clearance-scraper 的 AJV Schema 构造请求体（剥离 #fragment 避免拦截失配）"""
-        payload: dict[str, Any] = {
-            "mode": mode,
-            "url": self.web_app_url.split("#", 1)[0],
-        }
-        if site_key:
-            payload["siteKey"] = site_key
-        if self.scraper_auth_token:
-            payload["authToken"] = self.scraper_auth_token
-        if self.scraper_proxy:
-            payload["proxy"] = self.scraper_proxy
-        return payload
-
     async def checkin_with_init_data(self, init_data: str) -> CheckinResult:
         # 多账号共用 RetryAsyncClient 时隔离目标域名的 server_name_session Cookie
         self.http.clear_domain_cookies(self.api_base)
@@ -181,6 +174,11 @@ class BocchiHandler(MiniAppApiFlow):
             return await self._run_checkin_flow(init_data)
         finally:
             self.http.clear_domain_cookies(self.api_base)
+            if self._proxy_client is not None:
+                try:
+                    await self._proxy_client.aclose()
+                finally:
+                    self._proxy_client = None
 
     async def _run_checkin_flow(self, init_data: str) -> CheckinResult:
         enrich_info = parse_bool(self.options.get("enrich_info", True), default=True)
@@ -448,60 +446,45 @@ class BocchiHandler(MiniAppApiFlow):
         )
 
     async def _solve_turnstile(self, site_key: str) -> tuple[Optional[str], Optional[CheckinResult]]:
-        """调用 cf-clearance-scraper 的 turnstile-min 模式求解一次性 Turnstile Token"""
-        if self._scraper_config_error:
-            self.logger.error("%s", self._scraper_config_error)
-            return None, self.error(self._scraper_config_error)
-        if not self.scraper_endpoint:
+        """调用 NSLSolver API (type="turnstile") 求解一次性 Turnstile Token"""
+        if self._nslsolver_config_error:
+            self.logger.error("%s", self._nslsolver_config_error)
+            return None, self.error(self._nslsolver_config_error)
+        if self.nslsolver is None:
             reason = (
                 "站点签到启用了 Cloudflare Turnstile v2 人机验证，"
-                "请在 options.cf_clearance_scraper 中配置服务地址"
+                "请在顶层 nslsolver.api_key 或服务 options.nslsolver 中配置 NSLSolver API Key"
             )
             self.logger.warning("%s", reason)
             return None, self.failed(message=reason, error=reason)
 
-        self.logger.info("正在通过 cf-clearance-scraper (turnstile-min) 求解 Turnstile 验证...")
+        self.logger.info("正在通过 NSLSolver 求解 Cloudflare Turnstile 验证...")
         try:
-            response = await self.http.post(
-                self.scraper_endpoint,
-                json=self._build_scraper_payload("turnstile-min", site_key=site_key),
-                timeout=float(self.scraper_timeout),
-                retry_on_status=False,
+            solution = await self.nslsolver.solve_turnstile(
+                site_key=site_key,
+                url=self._clean_web_app_url(),
             )
-        except httpx.TimeoutException:
-            return None, self.timeout_result(
-                f"cf-clearance-scraper 求解 Turnstile 超时 ({self.scraper_timeout}s)"
-            )
-        except Exception as exc:
-            return None, self.error(f"调用 cf-clearance-scraper 失败: {exc}")
-
-        try:
-            data = response.json()
-        except Exception:
-            return None, self.error(
-                f"cf-clearance-scraper 返回非 JSON 响应 (HTTP {response.status_code})"
-            )
-
-        if response.status_code == 200 and isinstance(data, dict) and data.get("code") == 200:
-            token = data.get("token")
-            if isinstance(token, str) and len(token.strip()) >= 10:
-                return token.strip(), None
-            return None, self.error("cf-clearance-scraper 返回 200 但缺少合法 token")
-
-        if response.status_code == 401:
-            return None, self.error("cf-clearance-scraper 鉴权失败 (HTTP 401)，请核对 auth_token")
-        if response.status_code == 429:
+            return solution.token, None
+        except NSLSolverTimeoutError as exc:
+            return None, self.timeout_result(str(exc))
+        except NSLSolverAuthError as exc:
+            return None, self.error(f"NSLSolver API Key 无效 (HTTP 401): {exc}")
+        except NSLSolverBalanceError as exc:
+            return None, self.error(f"NSLSolver 账户余额不足 (HTTP 402): {exc}")
+        except NSLSolverForbiddenError as exc:
+            return None, self.error(f"NSLSolver 无权使用该验证类型或已达限额 (HTTP 403): {exc}")
+        except NSLSolverRateLimitError as exc:
             return None, self.failed(
-                message="cf-clearance-scraper 并发已满，请稍后重试",
-                error="cf-clearance-scraper 并发超限 (HTTP 429)",
+                message="NSLSolver 触发频率限制，请稍后重试",
+                error=f"NSLSolver 触发频率限制 (HTTP 429): {exc}",
             )
-
-        # 注：cf-clearance-scraper 内部 reject 字符串时响应仅含 {"code": 500} 而无 message 字段
-        err_detail = _extract_api_message(data) or f"HTTP {response.status_code}（求解超时或浏览器未就绪）"
-        return None, self.failed(
-            message=f"Turnstile 求解失败: {err_detail}",
-            error=f"cf-clearance-scraper 求解失败: {err_detail}",
-        )
+        except (NSLSolverSolveError, NSLSolverBackendError) as exc:
+            return None, self.failed(
+                message=f"Turnstile 求解失败: {exc}",
+                error=f"NSLSolver 求解失败: {exc}",
+            )
+        except NSLSolverError as exc:
+            return None, self.error(f"调用 NSLSolver 异常: {exc}")
 
     async def _solve_custom_captcha(self) -> tuple[Optional[str], Optional[CheckinResult]]:
         """当站点切换为 custom_captcha 时，复用框架 VisionRecognizer 自动识别图形验证码"""
@@ -618,59 +601,46 @@ class BocchiHandler(MiniAppApiFlow):
 
         return balance, extra
 
-    async def _try_waf_session_clearance(self) -> bool:
+    def _create_proxy_client(self, proxy_url: str) -> httpx.AsyncClient:
+        """创建与 NSLSolver challenge 同出口代理的临时客户端，确保 cf_clearance IP 一致"""
+        return httpx.AsyncClient(timeout=float(self.timeout), proxy=proxy_url)
+
+    async def _try_challenge_clearance(self) -> bool:
         """
-        仅在直连遇到全页 Cloudflare 质询页（403/503）时按需触发：
-        调用 cf-clearance-scraper (mode="waf-session") 获取 cookies 与匹配浏览器 headers
+        仅在直连遇到全页 Cloudflare 质询页（403/503）且配置了 nslsolver.proxy 时按需触发：
+        调用 NSLSolver (type="challenge") 获取 cf_clearance Cookie 与匹配 User-Agent，
+        并切换后续目标站点请求走同一代理出口以保证 cf_clearance 有效。
         """
-        if self._waf_clearance_attempted or not self.scraper_endpoint:
+        if self._waf_clearance_attempted or not self._can_fallback_challenge():
             return False
 
+        assert self.nslsolver is not None
         self._waf_clearance_attempted = True
-        self.logger.info("检测到全页 Cloudflare 质询拦截，按需调用 cf-clearance-scraper (waf-session)...")
+        self.logger.info("检测到全页 Cloudflare 质询拦截，按需调用 NSLSolver (challenge) 获取 cf_clearance...")
         try:
-            resp = await self.http.post(
-                self.scraper_endpoint,
-                json=self._build_scraper_payload("waf-session"),
-                timeout=float(self.scraper_timeout),
-                retry_on_status=False,
+            solution = await self.nslsolver.solve_challenge(
+                url=self._clean_web_app_url(),
+                user_agent=self._active_user_agent,
             )
-            data = resp.json()
         except Exception as exc:
-            self.logger.warning("调用 cf-clearance-scraper (waf-session) 失败（已忽略）: %s", exc)
+            self.logger.warning("调用 NSLSolver (challenge) 失败（已忽略）: %s", exc)
             return False
 
-        if resp.status_code != 200 or not isinstance(data, dict) or data.get("code") != 200:
-            return False
-
-        cookies = data.get("cookies")
-        if isinstance(cookies, list):
-            pairs = [
-                f"{c['name']}={c['value']}"
-                for c in cookies
-                if isinstance(c, dict) and c.get("name") and c.get("value") is not None
-            ]
+        if solution.cookies:
+            pairs = [f"{k}={v}" for k, v in solution.cookies.items() if k and v is not None]
             if pairs:
-                # 清理共享 CookieJar 中该域名的旧会话，避免与手动注入的 Cookie 冲突
                 self.http.clear_domain_cookies(self.api_base)
                 self._cf_cookie_header = "; ".join(pairs)
 
-        raw_headers = data.get("headers")
-        if isinstance(raw_headers, dict):
-            lowered = {str(k).lower(): v for k, v in raw_headers.items()}
-            ua = lowered.get("user-agent")
-            if isinstance(ua, str) and ua.strip():
-                self._active_user_agent = ua.strip()
+        if solution.user_agent:
+            self._active_user_agent = solution.user_agent
 
-            # 安全透传客户端指纹头（过滤 wafSession.js 中可能为 null 的 accept-language）
-            extra_headers: dict[str, str] = {}
-            for key in _WAF_PASSTHROUGH_HEADERS:
-                val = lowered.get(key)
-                if isinstance(val, str) and val.strip():
-                    extra_headers[key] = val.strip()
-            self._waf_extra_headers = extra_headers
-
-        return bool(self._cf_cookie_header)
+        if self._cf_cookie_header:
+            if self._proxy_client is not None:
+                await self._proxy_client.aclose()
+            self._proxy_client = self._create_proxy_client(self.nslsolver.proxy)
+            return True
+        return False
 
     async def _api_request(
         self,
@@ -681,39 +651,50 @@ class BocchiHandler(MiniAppApiFlow):
         json_body: Optional[dict[str, Any]] = None,
         retry_on_status: bool = True,
     ) -> tuple[Optional[tuple[int, Any]], Optional[str]]:
-        """统一执行直连 HTTP 请求，仅在触发全页 CF 盾时按需回退 waf-session"""
+        """统一执行直连 HTTP 请求，仅在触发全页 CF 盾且配置了 proxy 时按需回退 NSLSolver challenge"""
         url = f"{self.api_base}{endpoint}"
         for attempt in range(2):
             headers = self._build_headers(init_data, is_json=(json_body is not None))
-            # 当首轮探测且配置了 scraper 时，关闭 503/429 状态码盲重试，以便遇到 503 CF 盾立刻切 waf-session
-            first_probe_skip_status_retry = attempt == 0 and bool(self.scraper_endpoint)
-            kwargs: dict[str, Any] = {
-                "headers": headers,
-                "retry_on_status": False if first_probe_skip_status_retry else retry_on_status,
-            }
-            if json_body is not None:
-                kwargs["json"] = json_body
-
+            can_probe_challenge = (
+                attempt == 0
+                and not self._waf_clearance_attempted
+                and self._can_fallback_challenge()
+            )
             try:
-                response = await self.http.request(method.upper(), url, **kwargs)
+                if self._proxy_client is not None:
+                    proxy_kwargs: dict[str, Any] = {"headers": headers}
+                    if json_body is not None:
+                        proxy_kwargs["json"] = json_body
+                    response = await self._proxy_client.request(method.upper(), url, **proxy_kwargs)
+                else:
+                    kwargs: dict[str, Any] = {
+                        "headers": headers,
+                        "retry_on_status": False if can_probe_challenge else retry_on_status,
+                    }
+                    if json_body is not None:
+                        kwargs["json"] = json_body
+                    response = await self.http.request(method.upper(), url, **kwargs)
             except httpx.TimeoutException as exc:
                 self.logger.warning("Bocchi %s %s 请求超时: %s", method, endpoint, exc)
                 return None, "timeout"
             except Exception as exc:
-                self.logger.error("Bocchi %s %s 请求异常: %s", method, endpoint, exc)
-                return None, f"请求 Bocchi 接口异常: {exc}"
+                # 走代理客户端时避免将含凭据的代理异常全文直接透出
+                err_text = exc.__class__.__name__ if self._proxy_client is not None else str(exc)
+                self.logger.error("Bocchi %s %s 请求异常: %s", method, endpoint, err_text)
+                return None, f"请求 Bocchi 接口异常: {err_text}"
 
+            is_cf_challenge = _is_cloudflare_page_challenge(response)
             if (
-                attempt == 0
-                and self.scraper_endpoint
-                and _is_cloudflare_page_challenge(response)
-                and await self._try_waf_session_clearance()
+                can_probe_challenge
+                and is_cf_challenge
+                and await self._try_challenge_clearance()
             ):
                 continue
 
-            # 若非 CF 盾但原请求允许状态码重试且命中临时 408/5xx，补一次带退避的标准重试
+            # 若非 CF 质询页但原请求允许状态码重试且命中临时 408/5xx，补一次带退避的标准重试
             if (
-                first_probe_skip_status_retry
+                can_probe_challenge
+                and not is_cf_challenge
                 and retry_on_status
                 and response.status_code in (408, 500, 502, 503, 504)
             ):
@@ -726,84 +707,6 @@ class BocchiHandler(MiniAppApiFlow):
             return (response.status_code, body), None
 
         return None, "请求 Bocchi 接口失败"
-
-
-def _parse_scraper_options(
-    raw: Any,
-) -> tuple[str, str, Optional[dict[str, Any]], int, str, str]:
-    """
-    解析 options.cf_clearance_scraper 配置，返回:
-    (endpoint, auth_token, proxy, timeout, config_error, proxy_warning)
-
-    支持两种写法：
-    1. 字符串简写："http://2.26.201.173:3000"
-    2. 字典写法：{"url": "...", "auth_token": "...", "timeout": 70, "proxy": {...}}
-    """
-    default_timeout = 70  # 对齐服务端默认 timeOut=60000ms 并预留网络余量
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return "", "", None, default_timeout, "", ""
-
-    if isinstance(raw, str):
-        base = raw.strip().rstrip("/")
-        if not is_valid_http_url(base):
-            return (
-                "",
-                "",
-                None,
-                default_timeout,
-                "options.cf_clearance_scraper 地址无效（需以 http:// 或 https:// 开头）",
-                "",
-            )
-        endpoint = base if base.endswith("/cf-clearance-scraper") else f"{base}/cf-clearance-scraper"
-        return endpoint, "", None, default_timeout, "", ""
-
-    if not isinstance(raw, dict):
-        return (
-            "",
-            "",
-            None,
-            default_timeout,
-            "options.cf_clearance_scraper 格式无效（应为 URL 字符串或字典）",
-            "",
-        )
-
-    base = str(raw.get("url") or "").strip().rstrip("/")
-    if not is_valid_http_url(base):
-        return (
-            "",
-            "",
-            None,
-            default_timeout,
-            "options.cf_clearance_scraper 缺少有效的 url 字段（需以 http:// 或 https:// 开头）",
-            "",
-        )
-    endpoint = base if base.endswith("/cf-clearance-scraper") else f"{base}/cf-clearance-scraper"
-
-    auth_token = str(raw.get("auth_token") or raw.get("authToken") or "").strip()
-    timeout_val = safe_int(raw.get("timeout"))
-    effective_timeout = max(15, timeout_val) if timeout_val is not None else default_timeout
-
-    proxy: Optional[dict[str, Any]] = None
-    proxy_warn = ""
-    raw_proxy = raw.get("proxy")
-    if raw_proxy is not None:
-        if isinstance(raw_proxy, dict):
-            host = str(raw_proxy.get("host") or "").strip()
-            port = safe_int(raw_proxy.get("port"))
-            if host and port is not None and port > 0:
-                proxy = {"host": host, "port": port}
-                username = str(raw_proxy.get("username") or "").strip()
-                password = str(raw_proxy.get("password") or "").strip()
-                if username:
-                    proxy["username"] = username
-                if password:
-                    proxy["password"] = password
-            else:
-                proxy_warn = "options.cf_clearance_scraper.proxy 缺少合法的 host 或正整数 port，已忽略代理配置"
-        else:
-            proxy_warn = "options.cf_clearance_scraper.proxy 应为字典对象，已忽略代理配置"
-
-    return endpoint, auth_token, proxy, effective_timeout, "", proxy_warn
 
 
 def _fill_already_signed_extra(
