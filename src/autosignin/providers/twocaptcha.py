@@ -72,6 +72,7 @@ class TwoCaptchaClient(CaptchaSolver):
 
     provider_name = "2captcha"
     supports_challenge = False
+    supports_hcaptcha = False
 
     def __init__(
         self,
@@ -119,7 +120,7 @@ class TwoCaptchaClient(CaptchaSolver):
         task_id = await self._create_task(task, deadline=deadline)
         logger.info("2Captcha 已创建 Turnstile 任务: taskId=%s (%s)", task_id, task["type"])
 
-        result_data = await self._poll_task_result(task_id, deadline=deadline)
+        result_data = await self._poll_task_result(task_id, deadline=deadline, task_label="Turnstile")
         solution = result_data.get("solution")
         if not isinstance(solution, dict):
             raise CaptchaSolveError("2Captcha 返回 ready 但缺少 solution 对象")
@@ -238,14 +239,20 @@ class TwoCaptchaClient(CaptchaSolver):
 
         raise CaptchaSolverError("2Captcha 创建任务失败：超出最大重试次数")
 
-    async def _poll_task_result(self, task_id: Any, *, deadline: float) -> dict[str, Any]:
+    async def _poll_task_result(
+        self,
+        task_id: Any,
+        *,
+        deadline: float,
+        task_label: str = "Turnstile",
+    ) -> dict[str, Any]:
         payload = {"clientKey": self.api_key, "taskId": task_id}
         consecutive_net_errors = 0
 
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise CaptchaTimeoutError(f"2Captcha 轮询 Turnstile 结果超时 ({self.timeout}s)")
+                raise CaptchaTimeoutError(f"2Captcha 轮询 {task_label} 结果超时 ({self.timeout}s)")
 
             is_final_check = remaining <= self.poll_interval
             if not is_final_check:
@@ -279,7 +286,7 @@ class TwoCaptchaClient(CaptchaSolver):
                 return data
             if status in ("processing", "idle", ""):
                 if is_final_check:
-                    raise CaptchaTimeoutError(f"2Captcha 轮询 Turnstile 结果超时 ({self.timeout}s)")
+                    raise CaptchaTimeoutError(f"2Captcha 轮询 {task_label} 结果超时 ({self.timeout}s)")
                 continue
             raise CaptchaSolveError(f"2Captcha getTaskResult 返回未知状态: {status}")
 
@@ -315,8 +322,12 @@ class TwoCaptchaClient(CaptchaSolver):
         if response.status_code == 429:
             raise CaptchaRateLimitError("2Captcha HTTP 429 频率限制", status_code=429)
         if response.status_code >= 500:
+            snippet = " ".join(response.text.split())[:150]
+            detail = f"2Captcha 服务端异常 (HTTP {response.status_code})"
+            if snippet:
+                detail = f"{detail}: {snippet}"
             raise CaptchaBackendError(
-                f"2Captcha 服务端异常 (HTTP {response.status_code})",
+                detail,
                 status_code=response.status_code,
             )
 

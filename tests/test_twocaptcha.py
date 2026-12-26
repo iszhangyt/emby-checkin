@@ -224,10 +224,34 @@ def test_create_captcha_solver_factory_dispatch() -> None:
     assert create_captcha_solver(CaptchaSolverConfig()) is None
 
     s1 = create_captcha_solver(CaptchaSolverConfig(provider="2captcha", api_key="k1"))
-    assert s1 is not None and s1.provider_name == "2captcha" and s1.supports_challenge is False
+    assert s1 is not None and s1.provider_name == "2captcha" and s1.supports_challenge is False and s1.supports_hcaptcha is False
 
     s2 = create_captcha_solver(CaptchaSolverConfig(provider="nslsolver", api_key="k2"))
-    assert s2 is not None and s2.provider_name == "nslsolver" and s2.supports_challenge is True
+    assert s2 is not None and s2.provider_name == "nslsolver" and s2.supports_challenge is True and s2.supports_hcaptcha is False
+
+
+async def test_builtin_providers_reject_unsupported_hcaptcha() -> None:
+    # 2Captcha 官方已下线 hCaptcha Token API（/api-docs/hcaptcha 404），NSLSolver 亦不支持 hCaptcha
+    for provider in ("2captcha", "nslsolver"):
+        solver = create_captcha_solver(CaptchaSolverConfig(provider=provider, api_key="k"))
+        assert solver is not None
+        assert solver.supports_hcaptcha is False
+        with pytest.raises(CaptchaForbiddenError):
+            await solver.solve_hcaptcha("site-key-1", "https://emby.nebula-media.org/tg")
+
+    # 2Captcha 遇 HTTP 500 时在异常中保留响应体摘要，便于排查服务端故障
+    from autosignin.providers.captcha import CaptchaBackendError
+
+    http_500 = RetryAsyncClient(timeout=5, max_retries=0)
+    http_500._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(500, text="Internal   Error\nDetails"))
+    )
+    with pytest.raises(CaptchaBackendError) as exc_info:
+        await TwoCaptchaClient("k", max_retries=0, http_client=http_500).solve_turnstile(
+            "0x4KEY", "https://example.com"
+        )
+    await http_500.aclose()
+    assert "Internal Error Details" in str(exc_info.value)
 
 
 async def test_2captcha_invalid_proxy_port_gateway_403_and_final_poll_window(

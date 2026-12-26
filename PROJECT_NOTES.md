@@ -60,7 +60,7 @@ src/autosignin/
 | `lily` | Lily Emby | `@lilyembybot` | `DirectButtonFlow` + `/myinfo` 补查 | 金币 | 否（文档：`doc/lily.md`） |
 | `zdz` | 终点站 Emby | `@EmbyPublicBot` | `CaptchaButtonFlow` | 积分 | 是（语义分类，不可重试） |
 | `peach` | Peach Emby | `@peach_emby_bot` | `CaptchaTextFlow` + 可选账号信息补查 | 积分 | 是（固定 4 位字母数字 OCR，可重试 3 次；文档：`doc/peach.md`） |
-| `nebula` | Nebula Emby | `@Nebula_Account_bot` | `MiniAppApiFlow` + 全站开关预检/状态补全 | 牛币 | 否（文档：`doc/nebula.md`） |
+| `nebula` | Nebula Emby | `@Nebula_Account_bot` | `MiniAppApiFlow` + Token 会话 + 动作挑战人机验证（hCaptcha / Turnstile） | 积分 | 否（开启受控模式需打码商；文档：`doc/nebula.md`） |
 | `zpr` | 纸片人 Emby | `@zpr_emby_bot` | Web API（优先 `/checkin` 令牌 + TMA 双认证） | 纸币 | 否（文档：`doc/zpr.md`） |
 | `zzm` | 这只猫 Emby | `@zzmeb_bot` | 双通道组合（Bot 面板算术验证 + Mini App Cookie API） | 猫币 | 否（文档：`doc/zzm.md`） |
 | `lanerc` | Lanerc | 外部 HTTP | `BaseHttpHandler`（每日 3 次 × 5 金币，间隔 40s） | 金币 | 否（文档：`doc/lanerc.md`） |

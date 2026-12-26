@@ -23,6 +23,7 @@ ai:
 
 # 全局默认打码服务配置（可选，支持 2captcha / nslsolver）
 # 用于求解 Cloudflare Turnstile 等人机验证；单个服务可在 options.captcha 中局部覆盖
+# 注：2captcha 已下线 hCaptcha Token API，nslsolver 亦不支持 hCaptcha，当前内置商均用于 Turnstile（nslsolver 另支持 CF 全页质询）
 captcha:
   provider: "2captcha"                     # 打码服务提供商：2captcha（默认）| nslsolver
   api_key: ""                              # 填写对应平台控制台获取的 API Key
@@ -72,15 +73,20 @@ telegram:
             max_retries: 3
             # enrich_info: false   # 可选：设为 true 时在签到后补查 👑账号信息（提取 15 天保号最近观看与账号状态，耗时约 15s）
 
-        # 4. Telegram Mini App + HTTP API 型（MiniAppApiFlow）
+        # 4. Telegram Mini App + Token 会话 + 动作挑战人机验证型（MiniAppApiFlow + CaptchaSolver）
         - name: "Nebula Emby"
           handler: "nebula"
           bot_username: "Nebula_Account_bot"
           enabled: true
+          # 新版在开启 guarded 模式时会下发 hCaptcha / Turnstile 动作验证，默认复用顶层 captcha 配置；
+          # 注意：当前内置 2captcha / nslsolver 均不支持 hCaptcha，仅在服务端下发 turnstile 或免验证时可直接签通
           # 可选配置：
           # options:
-          #   check_guest_config: true   # 签到前预查 /api/v1/guest/config 确认站点是否开放签到
-          #   enrich_info: true          # 在推送中附带账号到期与异常状态信息
+          #   enrich_info: true            # 在推送中附带账号到期、保号预警与播放状态
+          #   max_challenge_retries: 1     # 人机验证未通过时的最大重试次数（默认 1）
+          #   captcha:
+          #     provider: "2captcha"
+          #     api_key: "your-api-key"
 
         # 5. Web API 签到型（优先 /checkin 链接令牌登录，失败自动降级 Mini App）
         - name: "纸片人 Emby"

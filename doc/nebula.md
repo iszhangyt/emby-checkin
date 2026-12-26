@@ -1,256 +1,268 @@
-# Nebula Emby 签到服务文档
+# Nebula Emby 签到服务文档（新版重构）
 
 ## 1. 基本信息
 
 | 项目 | 值 |
 |---|---|
-| 服务名称 | Nebula Emby（星云） |
+| 服务名称 | Nebula Emby（星云 / Nebula Media） |
 | 处理器注册名 (`handler`) | `nebula` |
 | 机器人用户名 | `@Nebula_Account_bot` |
-| 机器人简介 | `🌏 本服务为 @Nebula_Media专属用户面板 / 请先发送/start注册后再使用用户面板 / 📚 疑问请查阅星云官方Wiki https://wiki.nebula-media.org/` |
-| Mini App / API 基址 | `https://web.nebula-media.org`（REST API 前缀 `/api/v1`） |
-| 所属交互模式 | Telegram Mini App 认证 + HTTP API 型（`MiniAppApiFlow`） |
-| 是否需要 AI | 否（无图形验证码、无 Turnstile/人机挑战） |
-| 积分单位 | `牛币` |
-| 签到重置周期 | **固定次日 UTC 00:00**（即北京时间 **08:00**，非 +24h，已现场实测确认），服务端时间戳按 UTC 返回 |
-| 探测日期 | 2026-12-14（重构版前后端全链路实测闭环：机器人命令、`/start` 面板、未签到与已签到 `/api/v1/tg/info`、`/api/v1/guest/config`、首次签到成功、签到后余额实时回查与重复签到均已现场验证） |
+| 机器人简介 | `账号、续期、签到和客服`（完整描述：`账号、续期、签到、设备和服务器地址都在这里。直接发文字就能联系客服。`） |
+| Mini App / API 基址 | `https://emby.nebula-media.org/tg`（REST API 基址 `https://emby.nebula-media.org`，接口前缀 `/api/v1`） |
+| 所属交互模式 | Telegram Mini App 认证换 Token + 动作挑战人机验证（`MiniAppApiFlow` + `CaptchaSolver`） |
+| 人机验证机制 | 当 `membership.checkin.guarded == true` 时通过 `POST /api/v1/actions` 动态下发；当前现网实测返回 `provider: "hcaptcha"`（前端同时兼容 `turnstile` 与 `hcaptcha`，也可能下发 `challenge: null` 无验证） |
+| 打码服务说明 | 复用框架统一 `CaptchaSolver` 抽象（已预留 `solve_hcaptcha()` 与 `solve_turnstile()`）。**实测确认**：`2captcha` 官方已下线 hCaptcha Token API（`/api-docs/hcaptcha` 404，提交 `HCaptchaTaskProxyless` 返回 HTTP 500），`nslsolver` 亦不支持 hCaptcha；当前两者均仅可用于服务端下发 `turnstile` 时，若服务端下发 `hcaptcha` 需后续接入支持 hCaptcha 的打码商 |
+| 是否需要 AI | 否 |
+| 积分单位 | `积分`（新版已由旧版“牛币”统一改为“积分”，可用积分 = `max(0, balance - reserved)`） |
+| 签到奖励区间 | `1 ~ 10 积分`（由 `checkin.award_min` / `checkin.award_max` 下发） |
+| 探测与更新日期 | 2026-12-26（已现场实测 Bot 资料、`/start` 新版面板、`RequestWebView` 静默换取 `initData`、`POST /api/v1/telegram/app/session`、`GET /api/v1/points/checkin`、`GET /api/v1/account/membership`、`GET /api/v1/points`、`GET /api/v1/site` 与 `POST /api/v1/actions` 挑战下发；因 `POST /api/v1/actions/<id>` 受 hCaptcha 门控，最终签到提交与重复提交响应按前端源码精确对齐，标注 `【待下次实测确认】`） |
 
 ---
 
 ## 2. 官方命令与功能说明
 
-通过 `users.GetFullUser` 读取到的官方注册命令、Bot 菜单按钮及实测效果如下：
+通过 `users.GetFullUser` 读取到的官方注册命令、Bot 菜单按钮与历史/实测效果如下：
 
 | 入口 / 命令 | 官方描述 | 实测响应方式与效果 | 安全等级 |
 |---|---|---|---|
-| `/start` | `注册账户` | 秒回一条**带图片**欢迎面板消息，附带 1 个 `web_app` 内联按钮 `查看信息`（`https://web.nebula-media.org/`）；不会自动删除历史消息 | ✅ 安全（未注册账号需先 `/start` 注册） |
-| `/code` | `使用邀请码` | 邀请码注册/写操作入口，**未触发** | ⚠️ 写操作入口 |
-| Bot Menu Button | `面板`（`BotMenuButton`） | 直接打开 Mini App `https://web.nebula-media.org/`，可通过 `messages.RequestWebView(..., from_bot_menu=True)` 静默获取 `tgWebAppData`（`initData`） | ✅ **签到核心入口（无需发送聊天消息）** |
+| 官方注册命令列表 | 无（`commands: []`） | 新版机器人已清空斜杠命令注册表；**直接发送普通文本消息会被转发给客服**，请勿向机器人发送无关文字 | ⚠️ 严禁发送无关文本 |
+| `/start` | 未在命令表注册（仍可用） | 返回带图片欢迎卡片，显示账号有效期、当前积分与连续签到天数，并附带 `签到` 与 `打开` 两个 `web_app` 内联按钮（来源：2026-12-26 历史消息） | ✅ 安全只读 |
+| Bot Menu Button | `面板`（`BotMenuButton`） | 打开新版 Mini App `https://emby.nebula-media.org/tg`，可通过 `messages.RequestWebView(..., from_bot_menu=True)` 静默获取 `tgWebAppData`（`initData`） | ✅ **签到核心入口（不产生聊天未读）** |
 
 > **关键行为特征**：
-> 1. 机器人本身仅提供 Mini App 入口，所有账号信息查询、每日签到、续费与 Emby 管理全部在 Mini App（Nebula Dashboard 重构版）中通过 REST API 完成；
-> 2. 经实测，无需向机器人发送 `/start`，直接调用 `RequestWebView(url="https://web.nebula-media.org", from_bot_menu=True)` 即可获取有效的 `tgWebAppData` 作为请求头 `X-InitData` 鉴权；
-> 3. 经实测确认，签到成功后 `@Nebula_Account_bot` **不会**主动向 Telegram 私聊推送通知消息，因此处理器保持 `mark_read_on_finish = False` 即可；
-> 4. 后端返回的 `next_check_in`、`expire_time`、`last_play_history.play_time` 均为 **UTC 时间**（Go 后端未签到时 `next_check_in` 会返回带 8~9 位小数秒的 RFC3339Nano 当前服务器时间如 `2026-12-14T09:44:09.44685272Z`，签到后立刻推进至固定次日 `YYYY-MM-DDT00:00:00Z`），解析时需兼容任意位数小数秒并转为本地时区展示。
+> 1. 新版彻底迁移了站点域名与整套 API：由旧版 `https://web.nebula-media.org` + `X-InitData` + `/api/v1/tg/*` 全面重构为 `https://emby.nebula-media.org/tg` + `POST /api/v1/telegram/app/session` 换取 `X-Emby-Token`；
+> 2. `POST /api/v1/telegram/app/session` 单次响应即携带 `token`、`user`、`site` 与完整的 `home` 聚合快照（含 `checkin`、`points`、`membership`、`playback`），今日已签到或签到关闭时**无需额外请求，且零打码消耗**；
+> 3. 机器人侧仅作入口与客服通道，签到全程静默通过 Mini App API 完成，处理器保持 `mark_read_on_finish = False`。
 
 ---
 
 ## 3. 面板结构、按钮与 API 地图
 
-### 3.1 `/start` 主面板（脱敏）
+### 3.1 `/start` 主面板（来源：2026-12-26 历史消息，已脱敏）
 
 - **消息类型**：带图片消息（`MessageMediaType.PHOTO`）
 - **文本结构**：
   ```text
-  ▎欢迎使用 Nebula-Emby！
-  在下面选择要进行的操作
+  有效期到 2027年12月15日
+  积分 440 · 连续签到 0 天
   ```
 - **内联按钮清单**：
 
 | 行/列 | 按钮文案 | 类型 | 目标 URL | 备注 |
 |---|---|---|---|---|
-| 0, 0 | `查看信息` | `web_app` | `https://web.nebula-media.org/` | 打开 Nebula Dashboard Mini App |
+| 0, 0 | `签到` | `web_app` | `https://emby.nebula-media.org/tg?go=checkin` | 打开 Mini App 并自动触发签到动作 |
+| 0, 1 | `打开` | `web_app` | `https://emby.nebula-media.org/tg` | 打开 Mini App 首页 |
 
-### 3.2 Mini App 核心 API 地图（`https://web.nebula-media.org`）
+### 3.2 新版 Mini App 核心 API 地图（`https://emby.nebula-media.org`）
 
-| 方法 | 路径 | 鉴权 | 用途与安全级别 |
+| 方法 | 路径 | 鉴权方式 | 用途与安全级别 |
 |---|---|---|---|
-| `GET` | `/api/v1/guest/config` | 无需鉴权 | 获取站点全局配置（`enable_checkin`、`enable_renew`、`renewal_balance`、`announcement` 等）（✅ 安全只读） |
-| `GET` | `/api/v1/tg/info` | `X-InitData` | 获取用户完整信息：牛币余额、签到状态、下次签到时间、Emby 开通/到期/恢复/冻结状态、VIP 标记（✅ 安全只读） |
-| `POST` | `/api/v1/tg/checkin` | `X-InitData` | **执行每日签到**（无请求体，核心写操作） |
-| `GET` | `/api/v1/user/servers` | `X-InitData` | 获取 Emby 服务器线路连接信息（含线路地址，签到无需调用） |
-| `GET` | `/api/v1/user/invite-codes` | `X-InitData` | 查询用户邀请码列表（只读，签到无需调用） |
-| `POST` | `/api/v1/user/emby` | `X-InitData` | ⛔ 启用/恢复 Emby 账号（写操作，**严禁调用**） |
-| `POST` | `/api/v1/tg/renew` | `X-InitData` | ⛔ 使用牛币续费 Emby（默认 80 牛币/月，不可撤回消费，**严禁调用**） |
-| `POST` | `/api/v1/vip/renew` | `X-InitData` | ⛔ VIP 续费码续费（写操作，**严禁调用**） |
-| `*` | `/api/v1/admin/*` | `X-InitData` | ⛔ 管理员接口（**严禁调用**） |
+| `POST` | `/api/v1/telegram/app/session` | Body `{"init_data": "<tgWebAppData>"}` | 用 Telegram Mini App `initData` 换取会话 `token` 与 `home` 全量首页快照（✅ 安全只读） |
+| `GET` | `/api/v1/points/checkin` | Header `X-Emby-Token` | 查询今日签到状态、开关、连续天数、下次可签时间与奖励区间（✅ 安全只读） |
+| `GET` | `/api/v1/points` | Header `X-Emby-Token` | 查询当前积分余额与冻结积分 `{balance, reserved}`（✅ 安全只读） |
+| `GET` | `/api/v1/account/membership` | Header `X-Emby-Token` | 查询会员类型、到期时间、保号状态及 `checkin.guarded` 标志（✅ 安全只读） |
+| `GET` | `/api/v1/site` | 无需鉴权 | 获取站点品牌与基础信息（✅ 安全只读） |
+| `POST` | `/api/v1/points/checkin` | Header `X-Emby-Token` | **非受控模式（`guarded=false`）直签接口**（核心写操作；若服务端要求验证则返回 `code: "action_required"`） |
+| `POST` | `/api/v1/actions` | Header `X-Emby-Token`，Body `{"action": "checkin", "ref": ""}` | **受控模式（`guarded=true`）申请动作会话**，返回一次性提交 `path`、`wait_ms` 与 `challenge` 配置 |
+| `POST` | `/api/v1/actions/{id}` | Header `X-Emby-Token`，Body `{"challenge": "<token或空串>"}` | **提交受控签到动作**（核心写操作，需等待 `wait_ms` 后提交） |
+| `POST` | `/api/v1/points/offers/{id}/redeem` | Header `X-Emby-Token` + `Idempotency-Key` | ⛔ 积分兑换续期/套餐（不可撤回消费，**严禁调用**） |
+| `POST` | `/api/v1/redeem` | Header `X-Emby-Token` | ⛔ 使用兑换码（写操作，**严禁调用**） |
+| `POST` | `/api/v1/account/keepalive/restore` | Header `X-Emby-Token` | ⛔ 恢复保号停用账号（写操作，**严禁调用**） |
+| `POST` | `/api/v1/pro/me/plan/renew` / `/api/v1/pro/me/packs` | Header `X-Emby-Token` | ⛔ 套餐/流量包购买与续费（不可撤回消费，**严禁调用**） |
+| `POST` | `/api/v1/telegram/app/link` / `/register` / `/password` | Body `init_data` | ⛔ 账号绑定/注册/改密（写操作，**严禁调用**） |
 
 ---
 
 ## 4. 签到流程与状态机
 
-### 4.1 账号状态与保号语义（来源：重构版前端源码 + 现网 `/api/v1/tg/info`）
+### 4.1 签到状态机
 
-- **账号冻结**：`disabled == true` 时面板显示 `冻结`（正常为 `可用`）；
-- **Emby 状态判定优先级**：
-  1. `!has_plan && !has_emby_account` → `尚未启用`；
-  2. `!has_plan && has_emby_account` → `已过期`（若 `can_recover_emby == true` 提示 7 天内可恢复，否则已超恢复期限待自动清理）；
-  3. `has_plan && !expire_time` → `永不过期`；
-  4. `has_plan && expire_time <= now` → `已过期`；
-  5. `has_plan && expire_time > now` → 正常有效，展示到期时间（转换为本地时间）。
-- **签到可用性判定**：
-  - 后端 `/api/v1/guest/config` 中的 `enable_checkin`（字符串 `"true"` / `"false"` 或布尔值）控制全站是否开放签到；
-  - 后端 `/api/v1/tg/info` 返回 `has_check_in` 与 `next_check_in`（重构版前端仅依赖 `next_check_in <= now` 判定按钮可用性，为防止未来移除 `has_check_in`，客户端需兼容两者的联合判断）。
-
-### 4.2 签到状态机
-
-1. **获取 Mini App 凭证**：通过 `BotSession.request_web_app_init_data("https://web.nebula-media.org", from_bot_menu=True)` 获取实时有效的 `tgWebAppData`。获取失败返回 `ERROR`。
-2. **查询账号信息与签到状态**：调用 `GET /api/v1/tg/info`（携带 `X-InitData`）：
-   - 超时 → 返回 `TIMEOUT`；
-   - HTTP 429 → 返回 `FAILED`（触发频率限制）；
-   - HTTP 400 / 401 / 403 且含业务 `message`（如 `sign is missing`、未注册提示）→ 返回 `FAILED`；
-   - HTTP 200 但 `code != 200` 或 `data` 非字典对象 → 返回 `FAILED` / `UNKNOWN`；
-   - 判定已签到（`has_check_in is True`，或 `has_check_in` 缺失且 `next_check_in` 晚于当前 UTC 时间超过 5 秒时钟漂移容差）→ 返回 `ALREADY_SIGNED`，携带余额、本地化下次签到时间、到期/账号状态等 `extra_info`。
-3. **可选预查全站签到开关**（`GET /api/v1/guest/config`，默认开启，可通过 `options.check_guest_config: false` 关闭）：
-   - 仅在确定“尚未签到”准备发起 `POST` 前执行；
-   - 若明确返回 `enable_checkin == false` → 直接返回 `FAILED`（`站点暂未开放签到`），避免盲发 POST 报错；
-   - 若该只读配置接口超时或异常 → 静默忽略并继续尝试签到。
-4. **执行签到**：调用 `POST /api/v1/tg/checkin`（`Content-Length: 0`，**禁用状态码自动重试 `retry_on_status=False`**，防止重复提交或把业务 500 反复重试触发 429）：
-   - 超时 → 返回 `TIMEOUT`；
-   - HTTP 429 → 返回 `FAILED`（触发频率限制）；
-   - **HTTP 200 且 `code == 200`**：校验 `data` 为字典且包含可解析整数 `coin`：
-     - 合法 → 判定 `SUCCESS`；随后刷新一次 `GET /api/v1/tg/info`（失败静默降级，绝不影响 `SUCCESS`）更新最新余额、`next_check_in` 与账号状态；
-     - 缺失 `coin` 或结构无法识别 → 返回 `UNKNOWN`（绝不兜底假成功）；
-   - **HTTP 500（或非 200）且 `message` 包含 `Failed to check in`**：二次调用 `GET /api/v1/tg/info` 核验：
-     - 若二次核验确认已签到 → 返回 `ALREADY_SIGNED`（避免并发或临界时间窗口误报失败）；
-     - 否则 → 返回 `FAILED`，附带服务端原始 `message`；
-   - 其他 HTTP 非 200 / 非 JSON / 非预期业务 `code` → 精确归类为 `FAILED` / `ERROR` / `UNKNOWN`。
+1. **获取 Mini App 凭证**：调用 `BotSession.request_web_app_init_data("https://emby.nebula-media.org/tg", from_bot_menu=True)` 静默获取 `initData`。获取失败返回 `ERROR`。
+2. **建立会话并读取首页快照**：调用 `POST /api/v1/telegram/app/session`（Body `{"init_data": init_data}`，不携带 `Cookie`）：
+   - HTTP 429 → `FAILED`（频率限制）；
+   - 错误码 `init_data_invalid` → `FAILED`（Telegram 授权数据失效）；
+   - 错误码 `not_on_this_site` 或 `linked == true` 但无 `token` 且含 `site_id` → `FAILED`（账号归属其他站点）；
+   - `linked == false` → `FAILED`（Telegram 尚未绑定 Nebula 账号）；
+   - 成功获取 `token` 后，从 `home` 提取 `checkin`、`points`、`membership`、`playback`；若 `home` 未携带某子对象，按需使用 `X-Emby-Token` 补查 `GET /api/v1/points/checkin`、`GET /api/v1/points`、`GET /api/v1/account/membership`。
+3. **预检今日签到状态与开关（零打码消耗）**：
+   - `checkin.checked_in_today is True` → 直接返回 `ALREADY_SIGNED`，携带当前可用积分、`连续签到`、`下次签到` 与账号到期/保号信息；
+   - `checkin.enabled is False` → 直接返回 `FAILED("站点暂未开放签到")`。
+4. **执行签到（自动兼容受控与直签双模式）**：
+   - **当 `membership.checkin.guarded is not True`**：先直接调用 `POST /api/v1/points/checkin`（禁用状态码自动重试）；若返回错误码 `action_required`，自动转入下方受控动作流程；
+   - **当 `membership.checkin.guarded is True`（当前现网默认模式）**：
+     1. 调用 `POST /api/v1/actions`，Body 为 `{"action": "checkin", "ref": ""}`（遇 HTTP 503 时遵照 `Retry-After` 短退避重试）；校验返回 `path` 严格匹配 `^/api/v1/actions/[\w-]{1,64}$`；
+     2. 计算服务端要求的最小等待时长 `wait_ms = min(10000, max(0, wait_ms))`；
+     3. 根据 `challenge` 并发执行人机验证求解与 `wait_ms` 等待：
+        - `challenge is None`：无需打码，等待 `wait_ms` 后提交空字符串 `""`；
+        - `challenge.provider == "turnstile"`：调用 `CaptchaSolver.solve_turnstile(site_key, url, action=challenge.action, cdata=challenge.cdata)`；
+        - `challenge.provider == "hcaptcha"`：调用 `CaptchaSolver.solve_hcaptcha(site_key, url)`；
+        - 未配置打码服务或当前打码商不支持对应验证类型时，返回明确 `FAILED` / `ERROR` 提示；
+     4. 调用 `POST <path>`（Body `{"challenge": token}`，禁用状态码自动重试）：
+        - 若返回错误码 `challenge_failed` 且剩余验证重试次数 > 0，可重新向 `/api/v1/actions` 申请一次新会话重试（默认最多重试 1 次，可通过 `options.max_challenge_retries` 调整，防止无限扣费）。
+5. **结果判定与容错核验**：
+   - HTTP 200 且响应包含合法非负整数 `awarded` → 判定 `SUCCESS`，提取 `points_earned = awarded`、`total_points = balance`（若响应缺 `balance` 则容错补查 `GET /api/v1/points`）、`streak`、`next_at`；
+   - 错误码 `already_checked_in`（或非 200 后二次查询 `GET /api/v1/points/checkin` 确认 `checked_in_today is True`）→ 判定 `ALREADY_SIGNED`（并尽力刷新 `GET /api/v1/points` 补全余额，失败静默降级）；
+   - 命中明确业务错误码（`checkin_disabled`、`challenge_failed`、`points_withheld`、`too_many_attempts`、`too_many_requests`、`not_found`、`try_again`、`session_required`、`telegram_used` 等）→ 判定 `FAILED` 并附带友好中文原因；
+   - HTTP 5xx 且无明确业务错误 → 判定 `ERROR`；
+   - 其他无法识别结构 → 判定 `UNKNOWN`（绝不兜底假成功）。
 
 ---
 
 ## 5. 各状态真实响应样本（已脱敏）
 
-### 5.1 用户信息查询 `GET /api/v1/tg/info`（来源：2026-12-14 现场实测，已脱敏）
+### 5.1 会话建立与首页快照 `POST /api/v1/telegram/app/session`（来源：2026-12-26 现场实测，已脱敏节选）
 
-- **未签到窗口样本（2026-12-14 17:44+08:00 实测，注意 `next_check_in` 为 Go RFC3339Nano 当前服务器 UTC 时间）**：
-  ```json
-  {
-    "code": 200,
-    "message": "Success",
-    "data": {
-      "telegram_id": "***",
-      "emby_id": "***",
-      "has_emby_account": true,
-      "can_recover_emby": false,
-      "password": "***",
-      "balance": 407,
-      "has_plan": true,
-      "expire_time": "2027-12-15T13:04:36Z",
-      "has_check_in": false,
-      "disabled": false,
-      "next_check_in": "2026-12-14T09:44:09.44685272Z",
-      "is_admin": false,
-      "is_vip": false,
-      "last_play_history": {
-        "title": "***",
-        "play_time": "2026-12-02T00:50:24Z"
-      }
+```json
+{
+  "linked": true,
+  "token": "***",
+  "expires_at": "2026-12-26T17:21:29.897763Z",
+  "site": {
+    "id": "***",
+    "name": "***",
+    "tier": "free"
+  },
+  "user": {
+    "id": "***",
+    "name": "***",
+    "has_password": true
+  },
+  "home": {
+    "checkin": {
+      "enabled": true,
+      "checked_in_today": false,
+      "streak": 0,
+      "next_at": "2026-12-26T05:21:29Z",
+      "award_min": 1,
+      "award_max": 10
+    },
+    "points": {
+      "balance": 440,
+      "reserved": 0
+    },
+    "membership": {
+      "checkin": {
+        "guarded": true
+      },
+      "kind": "free",
+      "tier": "free",
+      "expires_at": "2027-12-15T13:04:36Z",
+      "keepalive": {
+        "applies": false,
+        "min_watch_seconds": 0,
+        "deadline": null,
+        "state": "ok",
+        "can_restore": false
+      },
+      "renew_with": ["purchase", "code", "points"]
+    },
+    "playback": {
+      "can_play": true,
+      "code": "ok",
+      "blocks": ""
     }
   }
-  ```
+}
+```
 
-- **签到后立刻回查 / 已签到状态样本（`balance` 秒级同步 `407 -> 409`，`next_check_in` 推进至固定次日 UTC `00:00:00Z`）**：
+### 5.2 签到状态查询 `GET /api/v1/points/checkin`（来源：2026-12-26 现场实测）
+
+```json
+{
+  "enabled": true,
+  "checked_in_today": false,
+  "streak": 0,
+  "next_at": "2026-12-26T05:21:29Z",
+  "award_min": 1,
+  "award_max": 10
+}
+```
+
+### 5.3 积分余额查询 `GET /api/v1/points`（来源：2026-12-26 现场实测）
+
+```json
+{
+  "balance": 440,
+  "reserved": 0
+}
+```
+
+### 5.4 动作挑战申请 `POST /api/v1/actions`（来源：2026-12-26 现场实测）
+
+```json
+{
+  "challenge": {
+    "action": "checkin",
+    "cdata": "nt-***",
+    "provider": "hcaptcha",
+    "site_key": "c620e7ca-bf6a-4352-a918-b36c09426bb2"
+  },
+  "expires_at": "2026-12-26T05:23:47.651Z",
+  "not_before": "2026-12-26T05:21:50.38Z",
+  "path": "/api/v1/actions/***",
+  "wait_ms": 3198
+}
+```
+
+### 5.5 首次签到成功响应 `POST /api/v1/actions/{id}` 或 `POST /api/v1/points/checkin`（来源：新版前端源码解析，`【待下次实测确认】`）
+
+```json
+{
+  "awarded": 5,
+  "balance": 445,
+  "streak": 1,
+  "next_at": "2026-12-27T00:00:00Z"
+}
+```
+
+### 5.6 常见错误响应结构（来源：新版前端错误解析器 `Bt` 与错误码表 `rr`/`bt`，`【待下次实测确认】`）
+
+- 非 2xx JSON 统一包含 `code`/`Code` 与 `error`/`Error`（并可能附带 `Retry-After` 响应头）：
   ```json
   {
-    "code": 200,
-    "message": "Success",
-    "data": {
-      "telegram_id": "***",
-      "emby_id": "***",
-      "has_emby_account": true,
-      "can_recover_emby": false,
-      "password": "***",
-      "balance": 409,
-      "has_plan": true,
-      "expire_time": "2027-12-15T13:04:36Z",
-      "has_check_in": true,
-      "disabled": false,
-      "next_check_in": "2026-12-15T00:00:00Z",
-      "is_admin": false,
-      "is_vip": false,
-      "last_play_history": {
-        "title": "***",
-        "play_time": "2026-12-02T00:50:24Z"
-      }
-    }
+    "code": "already_checked_in",
+    "error": "already checked in"
   }
   ```
-
-### 5.2 全站配置查询 `GET /api/v1/guest/config`（来源：2026-12-14 现场实测，已脱敏）
-
-```json
-{
-  "code": 200,
-  "message": "Success",
-  "data": {
-    "ad": "true",
-    "announcement": "Nebula Dashboard重构版本前后端上线啦！",
-    "channel_link": "https://t.me/Nebula_Media",
-    "create_credit": "2000",
-    "docs_link": "https://wiki.nebula-media.org",
-    "enable_checkin": "true",
-    "enable_credit_register": "false",
-    "enable_global_register": "true",
-    "enable_invite": "false",
-    "enable_invite_register": "true",
-    "enable_public_register": "false",
-    "enable_renew": "true",
-    "group_link": "https://t.me/NebulaMediaUser",
-    "invite_credit": "1000",
-    "invite_limit": "0",
-    "renewal_balance": "80"
-  }
-}
-```
-
-### 5.3 首次签到成功 `POST /api/v1/tg/checkin`（来源：2026-12-14 17:44+08:00 现场实测确认，HTTP 200）
-
-```json
-{
-  "code": 200,
-  "message": "Success",
-  "data": {
-    "coin": 2
-  }
-}
-```
-
-- **实测要点**：返回体仅含 `data.coin`（不返回最新 `balance` 与 `next_check_in`）；紧接调用 `GET /api/v1/tg/info` 余额实时由 `407` 变为 `409`、`next_check_in` 同步变为 `"2026-12-15T00:00:00Z"`，且 Bot 私聊无推送消息。
-- **前端成功提示语（源码确认）**：`今日份的奖励已到帐: ${e.data.coin}牛币。`，随后自动刷新 `/api/v1/tg/info`。
-
-### 5.4 重复签到 `POST /api/v1/tg/checkin`（来源：2026-12-14 现场实测，HTTP 500）
-
-```json
-{
-  "code": 500,
-  "message": "Failed to check in",
-  "data": null
-}
-```
-
-### 5.5 认证缺失 / 无效签名 `GET /api/v1/tg/info`（来源：2026-12-14 现场实测，HTTP 400）
-
-```json
-{
-  "code": 400,
-  "message": "sign is missing",
-  "data": null
-}
-```
-
-### 5.6 触发频率限制（来源：前端 `beforeError` 钩子确认，HTTP 429）
-
-- 前端识别 `response.status === 429` 时提示 `"请求达到频率限制，请稍后重试。"` 并跳转 `/forbidden`。
+- 已确认的签到相关错误码：
+  - `already_checked_in` → 今天已签到（转判 `ALREADY_SIGNED`）
+  - `checkin_disabled` → 签到没有开放
+  - `action_required` → 直签接口要求走 `/api/v1/actions` 动作挑战
+  - `challenge_failed` → 验证没有通过，再试一次
+  - `not_found` → 动作会话已过期（等得太久）
+  - `try_again` → 服务端繁忙，过一会儿再试
+  - `points_withheld` → 积分正在核对，问一下客服
+  - `too_many_attempts` / `too_many_requests` → 操作太频繁了（HTTP 429）
+  - `init_data_invalid` → Telegram Mini App 认证数据失效
+  - `not_on_this_site` → 账号归属其他站点
 
 ---
 
-## 6. 通知字段映射与补查方案
+## 6. 通知字段映射与配置项说明
 
 | `CheckinResult` 字段 | 数据来源 | 备注 |
 |---|---|---|
-| `status` | `/api/v1/tg/info`、`/api/v1/guest/config` 与 `/api/v1/tg/checkin` | 精确区分 `SUCCESS` / `ALREADY_SIGNED` / `FAILED` / `ERROR` / `TIMEOUT` / `UNKNOWN` |
-| `points_earned` | `POST /api/v1/tg/checkin` 的 `data.coin` | 仅首次签到成功时有值 |
-| `total_points` | 签到成功优先取签到后刷新 `/api/v1/tg/info` 的 `data.balance`（刷新失败时不误用旧余额）；已签到直接取预查的 `data.balance` | 展示当前最新牛币余额 |
-| `points_unit` | 固定 `"牛币"` | 与前端文案 `Nebula牛币` 一致 |
-| `extra_info["下次签到"]` | `data.next_check_in`（UTC ISO 8601 转本地时区 `YYYY-MM-DD HH:MM`） | 清晰标明本地刷新时间（如北京时间 `08:00`），避免 UTC 误解 |
-| `extra_info["到期"]` | 基于 `has_plan`、`has_emby_account`、`can_recover_emby`、`expire_time` 计算 | 正常有效展示本地 `YYYY-MM-DD HH:MM`；无到期时间展示 `永不过期`；过期区分 `已过期(7天内可恢复)` / `已过期` |
-| `extra_info["Emby"]` | 仅当 `!has_plan && !has_emby_account` 时填入 `"尚未启用"` | 正常开通时不赘述 |
-| `extra_info["状态"]` | 仅当 `disabled == true` 时填入 `"已冻结"` | 正常可用时不赘述，异常时醒目告警 |
-| `message` | 精炼中文摘要（如 `签到成功 (+2 牛币)` 或 `今日已签到，下次签到时间: 2026-12-15 08:00`） | 保留给日志与控制台排查，不拼入 Telegram 推送卡片 |
+| `status` | `/api/v1/telegram/app/session`、`/api/v1/points/checkin`、`/api/v1/actions` 与提交响应 | 精确区分 `SUCCESS` / `ALREADY_SIGNED` / `FAILED` / `ERROR` / `TIMEOUT` / `UNKNOWN` |
+| `points_earned` | 签到成功响应的 `awarded` | 仅首次签到成功时有值 |
+| `total_points` | 签到成功取响应中的 `balance`（缺失时容错补查 `GET /api/v1/points`）；已签到取 `max(0, points.balance - points.reserved)` | 展示当前最新可用积分 |
+| `points_unit` | 固定 `"积分"` | 与新版机器人 `/start` 和 Mini App 文案一致 |
+| `extra_info["连续签到"]` | `streak`（`> 0` 时展示，如 `3 天`） | 首次或连续天数大于 0 时附带 |
+| `extra_info["下次签到"]` | `next_at`（UTC ISO 8601 转本地时区 `YYYY-MM-DD HH:MM`） | 签到成功或今日已签到时展示 |
+| `extra_info["到期"]` | `membership.expires_at`（`kind == "whitelist"` 且无到期时间显示 `永久有效`，过期显示 `已过期`，正常显示本地 `YYYY-MM-DD HH:MM`） | `options.enrich_info: true`（默认开启）时展示 |
+| `extra_info["保号"]` | 当 `keepalive.applies == true` 且 `keepalive.state != "ok"`（`warning` / `suspended`）时展示告警与截止时间 | 正常或不适用时不赘述 |
+| `extra_info["状态"]` | 当 `playback.can_play == false` 时展示播放受限提示（如 `播放受限`） | 正常时不赘述 |
+| `message` | 精炼中文摘要（如 `签到成功 (+5 积分)` 或 `今日已签到，下次签到时间: 2026-12-27 08:00`） | 保留给日志与控制台排查 |
 
-- **隐私保护**：绝不将 `telegram_id`、`emby_id`、`password`、`last_play_history.title` 或 `X-InitData` 写入 `extra_info`、通知卡片或常规日志。
-- **可选配置与容错策略**：
-  - `options.api_base` / `options.web_app_url`：可选覆盖默认基址（未来站点换域名时无需改代码）；
-  - `options.check_guest_config`：默认 `true`，设为 `false` 可跳过未签到时的 `/api/v1/guest/config` 预查；
-  - `options.enrich_info`：默认 `true`，设为 `false` 可精简账号附加字段（仅保留 `下次签到`）并跳过签到后多余状态渲染；
-  - 签到成功后的 `/api/v1/tg/info` 余额与状态刷新失败时静默降级，绝不覆盖主签到 `SUCCESS` 状态。
+- **隐私保护**：绝不将 `token`、`init_data`、`user.id`、`user.name`、`devices`、`last_ip`、`addresses`、`viewings`、`cdata` 等敏感信息写入 `extra_info`、推送卡片或日志摘要。
+- **配置项说明**：
+  - **推荐全局配置**（顶层 `captcha:`，与 `bocchi` 等服务共享）：
+    ```yaml
+    captcha:
+      provider: "2captcha"          # 当前内置 2captcha / nslsolver 均不支持 hCaptcha（仅支持 Turnstile）；若站点下发 hCaptcha 需接入支持 hCaptcha 的打码商
+      api_key: "your-api-key"
+    ```
+  - **单服务局部覆盖（`options`）**：
+    - `web_app_url` / `api_base`：可选覆盖默认 Mini App 与 API 基址（默认 `https://emby.nebula-media.org/tg`）；
+    - `enrich_info`：默认 `true`，在通知中附带账号到期、保号预警与播放状态；
+    - `max_challenge_retries`：受控挑战返回 `challenge_failed` 时的最大重试次数（默认 `1`，设为 `0` 不重试）；
+    - `captcha`：可选，局部覆盖顶层 `captcha` 配置（支持字符串 API Key 或字典配置）。

@@ -67,6 +67,17 @@ class TurnstileSolution:
 
 
 @dataclass(frozen=True)
+class HCaptchaSolution:
+    """hCaptcha 求解结果"""
+
+    token: str
+    user_agent: str = ""
+    cost: float = 0.0
+    solve_time_ms: Optional[int] = None
+    type: str = "hcaptcha"
+
+
+@dataclass(frozen=True)
 class ChallengeSolution:
     """Cloudflare 全页质询求解结果"""
 
@@ -95,6 +106,7 @@ class CaptchaSolver(ABC):
 
     provider_name: str = "generic"
     supports_challenge: bool = False
+    supports_hcaptcha: bool = False
     proxy: str = ""
 
     @abstractmethod
@@ -108,6 +120,20 @@ class CaptchaSolver(ABC):
         user_agent: Optional[str] = None,
     ) -> TurnstileSolution:
         """求解 Cloudflare Turnstile，返回一次性 token"""
+
+    async def solve_hcaptcha(
+        self,
+        site_key: str,
+        url: str,
+        *,
+        is_invisible: bool = False,
+        enterprise_payload: Optional[dict[str, Any]] = None,
+        user_agent: Optional[str] = None,
+    ) -> HCaptchaSolution:
+        """求解 hCaptcha，返回一次性 token（仅支持该能力的厂商覆写）"""
+        raise CaptchaForbiddenError(
+            f"当前打码服务 ({self.provider_name}) 不支持 hCaptcha 求解，请更换支持 hCaptcha 的打码商"
+        )
 
     async def solve_challenge(
         self,
